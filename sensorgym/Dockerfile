@@ -15,4 +15,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY gym gym
 ENV BUILD_VERSION=${BUILD_VERSION} PYTHONUNBUFFERED=1
+HEALTHCHECK --interval=60s --timeout=10s --start-period=60s \
+  CMD python3 -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/status' % os.environ.get('PORT', '8099'), timeout=5)"
 CMD ["python3", "-m", "gym"]
