@@ -55,7 +55,7 @@ and asks you a question now and then to measure how often it is right.
 3. Install **SensorGym**, start it, and open it from the sidebar.
 
 It needs Home Assistant OS or Supervised 2025.10 or later, on a 64-bit machine (amd64, or aarch64 such as a
-Raspberry Pi 4 or 5). The image is large, about 1.6 GB, mostly PyTorch for the neural network.
+Raspberry Pi 4 or 5). The download is about 400 MB, most of it PyTorch for the neural network.
 
 **No Supervisor?** For Home Assistant Container or Core, see [running it standalone](#standalone).
 
