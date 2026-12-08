@@ -145,6 +145,30 @@ def test_train_deploys_then_compares(store, tmp_path):
     assert m2["current"]["version"] == dep["version"]
 
 
+@pytest.mark.parametrize("learner", ["linear", "trees", "cnn", "gru"])
+def test_every_learner_trains_and_answers(store, tmp_path, learner):
+    s = make_sensor(store, learner=learner)
+    teach(store, s, SESSIONS)
+    m = T.train(store, s, str(tmp_path), log=lambda x: None)
+    assert m["kind"] == learner and list(m["scores"]) == [learner] and m["candidate"]["accuracy"] >= 0.9
+    model = T.load(store.deployed(s["id"])["path"])
+    samples = store.samples(s["id"], SESSIONS[1][0], SESSIONS[1][0] + 300)
+    assert model.classes[model.proba(samples, [len(samples) - 1])[0].argmax()] == "occupied"
+
+
+def test_auto_tries_every_learner_and_a_net_needs_enough_windows(store, tmp_path):
+    s = make_sensor(store)
+    teach(store, s, SESSIONS)
+    m = T.train(store, s, str(tmp_path), log=lambda x: None)
+    assert m["learner"] == "auto" and list(m["scores"]) == ["linear", "trees", "cnn", "gru"]
+    assert m["kind"] in m["scores"]
+    assert T.usable(dict(s, learner="auto"), 20, 50, lambda x: None) == ["linear", "trees"]
+    with pytest.raises(T.TrainError, match="CNN cannot train"):
+        T.usable(dict(s, learner="cnn"), 20, 50, lambda x: None)
+    with pytest.raises(ValueError, match="the model is"):
+        store.save_sensor({**s, "learner": "magic"}, s["id"])
+
+
 def test_sealed_answers_never_train(store, tmp_path):
     s = make_sensor(store)
     teach(store, s, SESSIONS)

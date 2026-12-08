@@ -49,10 +49,17 @@ async function list() {
 }
 
 // ---------------------------------------------------------------- new / edit
+const LEARNERS = {
+  auto: ["Auto", "Tries every model and keeps the simplest one that does best on held-out time."],
+  linear: ["Linear", "Each hint adds its evidence. Needs the fewest labels and copes best with days unlike the ones it saw."],
+  trees: ["Trees", "Thresholds and combinations: power above 50 W while the TV plays. A good all-rounder."],
+  cnn: ["CNN", "Shapes in time anywhere in the look back: a burst of motion, then quiet. Needs 200 windows or more."],
+  gru: ["Sequence (GRU)", "Things that happen in order, in phases: a wash cycle, a cooking routine. Needs 200 windows or more."],
+};
 let entities = null;
 async function form(id) {
   const s = id ? await api("sensors/" + id) : { name: "", slug: "", classes: ["empty", "occupied"], hints: [], interval: 2, window: 120,
-    block: 1800, edge: 10, teach_max: 1800 };
+    block: 1800, edge: 10, teach_max: 1800, learner: "auto" };
   const chosen = new Set(s.hints);
   $("#main").innerHTML = `<div class="card"><h2>${id ? "Edit " + esc(s.name) : "New smart sensor"}</h2>
     <label class="field"><span>Name</span><input type="text" id="f-name" value="${esc(s.name)}" placeholder="Living room occupancy"></label>
@@ -62,6 +69,9 @@ async function form(id) {
       <label class="field"><span>Sample every (s)</span><input type="number" id="f-interval" min="1" max="60" value="${s.interval}"></label>
       <label class="field"><span>Look back (s)</span><input type="number" id="f-window" min="8" max="3600" value="${s.window}"></label>
     </div>
+    <label class="field"><span>Model</span><select id="f-learner">${Object.entries(LEARNERS).map(([k, [n]]) =>
+      `<option value="${k}" ${s.learner === k ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <span class="muted" id="f-learner-why" style="display:block;margin-top:3px">${LEARNERS[s.learner || "auto"][1]}</span></label>
     <details style="margin-bottom:12px"><summary>Timing</summary><div class="row" style="margin-top:8px">
       <label class="field"><span>Test blocks (min)</span><input type="number" id="f-block" min="5" max="1440" value="${s.block / 60}"></label>
       <label class="field"><span>Label edges left out (s)</span><input type="number" id="f-edge" min="0" max="600" value="${s.edge}"></label>
@@ -75,6 +85,7 @@ async function form(id) {
     <div class="row"><button class="primary" id="f-save">${id ? "Save" : "Create"}</button>
       <button onclick="history.back()">Cancel</button></div></div>`;
   const slugify = (v) => v.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(\d)/, "s_$1");
+  $("#f-learner").onchange = () => ($("#f-learner-why").textContent = LEARNERS[$("#f-learner").value][1]);
   if (!id) $("#f-name").oninput = () => ($("#f-slug").value = slugify($("#f-name").value));
   const draw = () => {
     const q = $("#f-search").value.toLowerCase();
@@ -92,7 +103,8 @@ async function form(id) {
     const body = { name: $("#f-name").value, slug: $("#f-slug").value, hints: [...chosen],
       classes: $("#f-classes").value.split(",").map((c) => c.trim()).filter(Boolean),
       interval: +$("#f-interval").value, window: +$("#f-window").value,
-      block: $("#f-block").value * 60, edge: +$("#f-edge").value, teach_max: $("#f-teach").value * 60 };
+      block: $("#f-block").value * 60, edge: +$("#f-edge").value, teach_max: $("#f-teach").value * 60,
+      learner: $("#f-learner").value };
     try {
       const out = await api(id ? "sensors/" + id : "sensors", id ? "PUT" : "POST", body);
       location.hash = "#/s/" + (id || out.id);
@@ -106,7 +118,8 @@ function metrics(m) {
   const c = m.candidate;
   return `<table><tr><th>State</th><th>Found</th>${m.classes.map((k) => `<th>said ${esc(k)}</th>`).join("")}</tr>
     ${m.classes.map((k) => `<tr><td>${esc(k)}</td><td>${pct(c.recall[k])}</td>${m.classes.map((j) => `<td>${c.confusion[k][j]}</td>`).join("")}</tr>`).join("")}
-  </table><p class="muted">On ${c.n} windows of held-out time it never learned from. Trees ${pct(m.trees.accuracy)}${m.cnn ? ", CNN " + pct(m.cnn.accuracy) : ""}${m.current ? ", the model running before " + pct(m.current.accuracy) : ""}.</p>`;
+  </table><p class="muted">On ${c.n} windows of held-out time it never learned from. ${Object.entries(m.scores || { trees: m.trees, cnn: m.cnn })
+    .filter(([, v]) => v).map(([k, v]) => `${(LEARNERS[k] || [k])[0]} ${pct(v.accuracy)}`).join(", ")}${m.current ? ", the model running before " + pct(m.current.accuracy) : ""}.</p>`;
 }
 
 const labelTable = (labels) => `<table><tr><th>From</th><th>For</th><th>State</th><th>How</th><th></th></tr>
@@ -150,11 +163,11 @@ async function sensor(id) {
     <div class="card"><h2>Train</h2>
       <div class="row"><button class="primary" id="train" ${job && job.running ? "disabled" : ""}>${job && job.running ? "Training…" : "Train now"}</button>
         <span class="muted">Accuracy ${pct(s.model && s.model.metrics.candidate.accuracy)} on held-out time ·
-        checked ${pct(s.checked_accuracy)} on ${s.checked_answers} sealed answer(s)${s.model ? " · running " + esc(s.model.kind + " " + s.model.version) : ""}</span></div>
+        checked ${pct(s.checked_accuracy)} on ${s.checked_answers} sealed answer(s)${s.model ? " · running " + esc((LEARNERS[s.model.kind] || [s.model.kind])[0] + " " + s.model.version) : ""}</span></div>
       ${job ? `<pre>${esc(job.log.join("\n"))}${job.error ? `\n<span class="err">${esc(job.error)}</span>` : ""}</pre>` : ""}
       ${s.model ? metrics(s.model.metrics) : ""}
       ${s.models.length ? `<details><summary>Models</summary><table><tr><th>Version</th><th>Kind</th><th>Held-out</th><th>Sealed</th><th></th></tr>
-        ${s.models.map((m) => `<tr><td>${esc(m.version)}</td><td>${esc(m.kind)}</td><td>${pct(m.metrics.candidate.accuracy)}</td>
+        ${s.models.map((m) => `<tr><td>${esc(m.version)}</td><td>${esc((LEARNERS[m.kind] || [m.kind])[0])}</td><td>${pct(m.metrics.candidate.accuracy)}</td>
           <td>${m.metrics.sealed ? pct(m.metrics.sealed.accuracy) : "—"}</td><td>${m.deployed ? "running" : m.metrics.beats_current ? "" : "did worse"}</td></tr>`).join("")}</table></details>` : ""}
     </div>
 

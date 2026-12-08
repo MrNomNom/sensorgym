@@ -32,6 +32,8 @@ WEIGHT = {"taught": 1.0, "marked": 1.0, "answered": 1.0, "suggested": 0.5}
 # A sensor's timing, in seconds: the length of the blocks held out to test on, how much of each label's
 # start and end is left out, and how long "It is … now" teaches before it stops by itself.
 TIMING = {"block": 1800, "edge": 10, "teach_max": 1800}
+# What a sensor learns with, simplest first; "auto" tries every one that can train (train.usable).
+LEARNERS = {"linear": "Linear", "trees": "Trees", "cnn": "CNN", "gru": "Sequence (GRU)"}
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 
 
@@ -47,9 +49,11 @@ class Store:
                 self.db.execute("VACUUM")                            # once: it only takes effect after a vacuum
             self.db.executescript(SCHEMA)
             have = {r[1] for r in self.db.execute("PRAGMA table_info(sensors)")}
-            for col, default in TIMING.items():   # sensors made before these settings get the old fixed values
+            added = {k: f"REAL NOT NULL DEFAULT {v}" for k, v in TIMING.items()}
+            added["learner"] = "TEXT NOT NULL DEFAULT 'auto'"
+            for col, ddl in added.items():        # sensors made before these settings get the old behaviour
                 if col not in have:
-                    self.db.execute(f"ALTER TABLE sensors ADD COLUMN {col} REAL NOT NULL DEFAULT {default}")
+                    self.db.execute(f"ALTER TABLE sensors ADD COLUMN {col} {ddl}")
 
     def _q(self, sql, args=()):
         with self.lock:
@@ -80,6 +84,7 @@ class Store:
         interval, window = float(d.get("interval", 2)), float(d.get("window", 120))
         old = self.sensor(sid) if sid is not None else None
         block, edge, teach_max = (float(d.get(k) if d.get(k) is not None else (old or TIMING)[k]) for k in TIMING)
+        learner = str(d.get("learner") or (old or {}).get("learner") or "auto")
         if not SLUG_RE.match(slug):
             raise ValueError("the id must be lower case letters, digits and _, starting with a letter")
         if len(set(classes)) < 2 or len(set(classes)) != len(classes):
@@ -94,17 +99,20 @@ class Store:
             raise ValueError("label edges left out: 0 to 600 s")
         if not 60 <= teach_max <= 12 * 3600:
             raise ValueError("teaching stops by itself after 1 min to 12 h")
-        args = (slug, name or slug, json.dumps(classes), json.dumps(hints), interval, window, block, edge, teach_max)
+        if learner != "auto" and learner not in LEARNERS:
+            raise ValueError("the model is auto, " + ", ".join(LEARNERS))
+        args = (slug, name or slug, json.dumps(classes), json.dumps(hints), interval, window, block, edge, teach_max,
+                learner)
         try:
             if sid is None:
                 return self._x("INSERT INTO sensors (slug, name, classes, hints, interval, window, block, edge, teach_max,"
-                               " created) VALUES (?,?,?,?,?,?,?,?,?,?)", args + (time.time(),))
+                               " learner, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)", args + (time.time(),))
             if old and set(old["classes"]) - set(classes) and self._q(
                     "SELECT 1 FROM labels WHERE sensor=? AND cls NOT IN (%s) LIMIT 1" % ",".join("?" * len(classes)),
                     (sid, *classes)):
                 raise ValueError("a state that has labels cannot be removed: delete its labels first")
             self._x("UPDATE sensors SET slug=?, name=?, classes=?, hints=?, interval=?, window=?, block=?, edge=?,"
-                    " teach_max=? WHERE id=?",
+                    " teach_max=?, learner=? WHERE id=?",
                     args + (sid,))
             return sid
         except sqlite3.IntegrityError:

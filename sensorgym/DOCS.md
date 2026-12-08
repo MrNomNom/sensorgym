@@ -26,6 +26,7 @@ Open **SensorGym** from the sidebar and press **New smart sensor**.
 | Sample every | how often it reads the hints, 2 s by default. Longer is fine for slow things (laundry, heating) |
 | Look back | how much recent time it looks at for one answer, 120 s by default. A motion sensor that fired 90 s ago still counts |
 | Hints | the entities it learns from |
+| Model | what it learns with: *Auto* by default; see [Models](#models) |
 | Timing | under *Timing*: **test blocks** (30 min), the stretches of time held out to test on; **label edges left out** (10 s); and after how long **teaching stops** by itself (30 min) |
 
 ### Choosing hints
@@ -72,13 +73,27 @@ Press **It is … now** and keep it that way. Press **Stop teaching** when it st
 
 Press **Train now**. It takes from a few seconds to a few minutes, and the log shows the progress.
 
-- **Trees:** it trains gradient-boosted trees (LightGBM).
-- **CNN:** with enough data (at least 200 windows and a look back of 16 samples or more) it also trains a small
-  neural network, and keeps it only if it is clearly better.
-- **Scores:** both are scored on the held-out time they never saw, shown in the **Found** table: for each true
+- **Model:** it trains the sensor's model, or with *Auto* every one that can, and lists each one's score.
+- **Scores:** models are scored on the held-out time they never saw, shown in the **Found** table: for each true
   state, how often it was recognised and what it was mistaken for.
 - **Going live:** the new model goes live only if it does at least as well as the running one on the same
   held-out time. Otherwise the running one stays, and the new one is listed under *Models* as *did worse*.
+
+### Models
+
+Each sensor picks one under *Model* when you edit it:
+
+| Model | Learns | Good for |
+|---|---|---|
+| **Auto** (default) | every model below that can train, scored on the same held-out time | not knowing which suits. It keeps the simplest one unless a more complex one is clearly better (2 points or more) |
+| **Linear** | how much each hint adds to each state | few labels; hints that simply add up (motion, TV, power); days unlike the ones it saw |
+| **Trees** | thresholds and combinations of the window's summaries (gradient-boosted trees, LightGBM) | most sensors: power above 50 W while the TV plays, a door then no motion |
+| **CNN** | shapes in time anywhere in the look back (a small convolutional network) | a burst of motion followed by quiet; a power spike pattern. Needs 200 windows or more |
+| **Sequence (GRU)** | the look back read in order (a small recurrent network) | things that happen in phases: a wash cycle, a cooking routine, a bedtime routine. Needs 200 windows or more |
+
+The networks need at least 200 windows of labels to learn from, and the CNN a look back of 16 samples or more.
+*Auto* skips the GRU when the look back is over 300 samples, since it trains slowly; pick it to use it anyway.
+Trying every model takes longer, on a Raspberry Pi especially: pick one once you know what suits a sensor.
 
 Train again whenever you add labels. If you change a sensor's hints, states or timing, it stops answering until you
 train again, since the old model no longer fits.

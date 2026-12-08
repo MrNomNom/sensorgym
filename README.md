@@ -33,9 +33,10 @@ and asks you a question now and then to measure how often it is right.
   - Every score is measured on time the model never learned from.
   - One random question a day is sealed: it is never used for training, only to check the sensor.
   - Both numbers are on the entity.
-- **Gets better, never worse.**
-  - A new model goes live only if it does at least as well as the running one on the same held-out time.
-  - A small neural network (CNN) is tried, and kept only when it beats the gradient-boosted trees.
+- **Several kinds of model.** Linear, gradient-boosted trees, a CNN and a sequence network (GRU). Pick one for
+  a sensor, or let *Auto* try them all and keep the simplest that does best.
+- **Gets better, never worse.** A new model goes live only if it does at least as well as the running one on the
+  same held-out time.
 - **A normal Home Assistant entity.**
   - Published over MQTT discovery, so it shows up as `sensor.<id>`, with its own device.
   - Attributes carry confidence, the probability of each state, and both accuracies.
@@ -94,7 +95,8 @@ Under the hood:
 - It samples the hints every few seconds (2 s by default) into SQLite.
 - A window of the last couple of minutes becomes numbers: values, one-hot states, time since each hint changed,
   time of day.
-- [LightGBM](https://lightgbm.readthedocs.io) learns from summaries of the window, and a small PyTorch CNN from the window itself.
+- A linear model and [LightGBM](https://lightgbm.readthedocs.io) learn from summaries of the window; a small
+  PyTorch CNN and GRU from the window itself.
 
 ## Standalone
 

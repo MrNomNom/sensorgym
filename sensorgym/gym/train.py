@@ -7,9 +7,11 @@
   least once. The score says how it does on another day, not on the minutes it saw.
 * Sealed answers (the daily random question) are never learned from, nor is anything
   within EMBARGO_S of them: they only score.
-* LightGBM on window summaries is the baseline. The CNN is kept only when it is clearly
-  better on the same held-out windows, and a new model goes live only when it is at
-  least as good as the one running, on the same windows.
+* Learners, simplest first (LEARNERS): linear on window summaries, LightGBM trees on them,
+  a CNN and a GRU on the window itself. A sensor can use one, or "auto": every one that can
+  train is scored on the same held-out windows, and a more complex one is kept only when it
+  is clearly better (MARGIN). A new model goes live only when it is at least as good as the
+  one running, on the same windows.
 * A person's labels count fully, a system's suggestions half (store.WEIGHT).
 """
 
@@ -24,12 +26,13 @@ from collections import Counter
 import numpy as np
 
 from . import features as F
-from .store import TIMING, WEIGHT
+from .store import LEARNERS, TIMING, WEIGHT
 
 EMBARGO_S = 900
 MIN_PER_CLASS = 20
-CNN_MIN = 200
-CNN_MARGIN = 0.02
+NET_MIN = 200          # windows a network needs to learn from
+MARGIN = 0.02
+GRU_MAX_STEPS = 300    # a recurrent network reads step by step: longer windows train too slowly for auto
 MAX_WINDOWS = 20000   # a day labelled on the timeline is 43,200 windows at 2 s
 
 
@@ -42,9 +45,11 @@ class Model:
         self.kind, self.classes, self.enc, self.steps, self.core = kind, list(classes), enc, steps, core
 
     def proba_x(self, X):
-        if self.kind == "cnn":
+        if self.kind in ("cnn", "gru"):
             from . import cnn
             return cnn.proba(self.core, X)
+        if self.kind == "linear":
+            return self.core.proba(F.summary(X))
         p = np.asarray(self.core.predict(F.summary(X)))
         return np.stack([1 - p, p], 1) if p.ndim == 1 else p
 
@@ -148,12 +153,62 @@ def _trees(Xs, y, w, n):
     return lgb.train(params, lgb.Dataset(Xs, y, weight=w), num_boost_round=100)
 
 
-def _cnn_available():
+class Linear:
+    """Softmax regression on standardised window summaries, with an L2 penalty. Each hint
+    just adds its evidence, so it needs the fewest labels and copes best with new days."""
+
+    def __init__(self, Xs, y, w, n, iters=400, lr=0.5, l2=1e-3):
+        self.mean, std = Xs.mean(0), Xs.std(0)
+        self.std = np.where(std > 1e-6, std, 1.0)     # a hint that never moved in training adds nothing
+        Z, Y = (Xs - self.mean) / self.std, np.eye(n)[y]
+        w = w / w.sum()
+        self.W, self.b = np.zeros((Z.shape[1], n)), np.zeros(n)
+        for _ in range(iters):
+            g = (self.proba(Xs) - Y) * w[:, None]
+            self.W -= lr * (Z.T @ g + l2 * self.W)
+            self.b -= lr * g.sum(0)
+
+    def proba(self, Xs):
+        z = ((Xs - self.mean) / self.std) @ self.W + self.b
+        e = np.exp(z - z.max(1, keepdims=True))
+        return e / e.sum(1, keepdims=True)
+
+
+def _nets_available():
     try:
         import torch  # noqa: F401
         return True
     except ImportError:
         return False
+
+
+def fit(kind, X, y, w, n):
+    if kind in ("cnn", "gru"):
+        from . import cnn
+        return cnn.fit(X, y, w, n, kind)
+    Xs = F.summary(X)
+    return Linear(Xs, y, w, n) if kind == "linear" else _trees(Xs, y, w, n)
+
+
+def usable(sensor, steps, n_train, log):
+    """The learners to train, simplest first: the sensor's own choice, or every one that can (auto)."""
+    choice = sensor.get("learner", "auto")
+    why = {}
+    if not _nets_available():
+        why["cnn"] = why["gru"] = "it needs PyTorch"
+    elif n_train < NET_MIN:
+        why["cnn"] = why["gru"] = f"it needs {NET_MIN} windows to learn from, there are {n_train}"
+    elif steps < 16:
+        why["cnn"] = "it needs a look back of 16 samples or more"
+    if choice != "auto":
+        if choice in why:
+            raise TrainError(f"{LEARNERS[choice]} cannot train: {why[choice]}. Pick another model in the sensor's settings")
+        return [choice]
+    if steps > GRU_MAX_STEPS and "gru" not in why:
+        why["gru"] = f"its look back is over {GRU_MAX_STEPS} samples, too slow to try every time (pick it to use it)"
+    for kind, reason in why.items():
+        log(f"{LEARNERS[kind]} skipped: {reason}")
+    return [k for k in LEARNERS if k not in why]
 
 
 def train(store, sensor, models_dir, log=print):
@@ -183,23 +238,17 @@ def train(store, sensor, models_dir, log=print):
     Xtr, ytr, wtr = X(tr), Y(tr), np.array([x["w"] for x in tr], dtype=np.float32)
     Xte, yte = X(te), Y(te)
 
-    trees = Model("trees", classes, enc, steps, _trees(F.summary(Xtr), ytr, wtr, len(classes)))
     m = {"classes": classes, "counts": dict(counts), "train_windows": len(tr), "test_windows": len(te),
-         "trees": score(trees.proba_x(Xte), yte, classes), "cnn": None}
-    log(f"trees: {m['trees']['accuracy']:.1%} on held-out time")
-    best = trees
-    if _cnn_available() and steps >= 16 and len(tr) >= CNN_MIN:
-        from . import cnn
-        net = Model("cnn", classes, enc, steps, cnn.fit(Xtr, ytr, wtr, len(classes)))
-        m["cnn"] = score(net.proba_x(Xte), yte, classes)
-        log(f"CNN: {m['cnn']['accuracy']:.1%} on held-out time")
-        if m["cnn"]["accuracy"] >= m["trees"]["accuracy"] + CNN_MARGIN:
-            best = net
-    else:
-        log("CNN skipped: it needs PyTorch, a window of 16 samples or more and "
-            f"{CNN_MIN} windows to learn from")
+         "learner": sensor.get("learner", "auto"), "scores": {}}
+    best = None
+    for kind in usable(sensor, steps, len(tr), log):
+        model = Model(kind, classes, enc, steps, fit(kind, Xtr, ytr, wtr, len(classes)))
+        m["scores"][kind] = score(model.proba_x(Xte), yte, classes)
+        log(f"{LEARNERS[kind]}: {m['scores'][kind]['accuracy']:.1%} on held-out time")
+        if best is None or m["scores"][kind]["accuracy"] >= m["scores"][best.kind]["accuracy"] + MARGIN:
+            best = model
     m["kind"] = best.kind
-    m["candidate"] = m[best.kind]
+    m["candidate"] = m["scores"][best.kind]
     m["sealed"] = score(proba_items(best, runs, sealed), Y(sealed), classes) if sealed else None
 
     m["current"] = None

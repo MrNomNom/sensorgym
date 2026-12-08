@@ -1,6 +1,10 @@
-"""A small 1-D CNN over a window of hint channels (PyTorch, CPU), after the bench's
-24 GHz CNN: two convolutions, mean and max over time, one dense layer. A few thousand
-weights, so a little data trains it and a Raspberry Pi runs it.
+"""Neural networks over a window of hint channels (PyTorch, CPU). A few thousand weights
+each, so a little data trains them and a Raspberry Pi runs them.
+
+* cnn: a small 1-D CNN after the presence-goose bench's 24 GHz one: two convolutions,
+  mean and max over time, one dense layer. It finds shapes in time, wherever in the window.
+* gru: a recurrent network that reads the window in order, for things that happen in
+  phases (a wash cycle, a cooking routine).
 
 Augmentation so a little data goes further and the network does not learn the exact
 numbers of a few teach sessions: a time warp (the same thing happening a little
@@ -35,6 +39,20 @@ class Net(nn.Module):
         return self.fc(torch.cat([x.mean(2), x.amax(2)], 1))
 
 
+class Gru(nn.Module):
+    def __init__(self, channels, n_classes, hidden=32):
+        super().__init__()
+        self.gru = nn.GRU(channels, hidden, batch_first=True)
+        self.fc = nn.Linear(hidden, n_classes)
+
+    def forward(self, x):
+        _, h = self.gru(x.transpose(1, 2))
+        return self.fc(h[-1])
+
+
+ARCH = {"cnn": Net, "gru": Gru}
+
+
 def augment(x, g):
     n, c, steps = x.shape
     length = int(steps * (WARP_MIN + (1 - WARP_MIN) * torch.rand(1, generator=g)))
@@ -48,13 +66,13 @@ def augment(x, g):
     return x + NOISE * torch.randn(x.shape, generator=g)
 
 
-def fit(X, y, w, n_classes):
-    """A trained Net from windows X [n, channels, steps], class indices y and weights w."""
+def fit(X, y, w, n_classes, arch="cnn"):
+    """A trained network from windows X [n, channels, steps], class indices y and weights w."""
     torch.manual_seed(SEED)
     random.seed(SEED)
     g = torch.Generator().manual_seed(SEED)
     X, y, w = torch.tensor(X), torch.tensor(y), torch.tensor(w, dtype=torch.float32)
-    net = Net(X.shape[1], n_classes)
+    net = ARCH[arch](X.shape[1], n_classes)
     per_epoch = -(-len(X) // BATCH)
     epochs = min(MAX_EPOCHS, max(EPOCHS, -(-MIN_UPDATES // per_epoch)))
     opt = torch.optim.Adam(net.parameters(), lr=LR, weight_decay=1e-4)

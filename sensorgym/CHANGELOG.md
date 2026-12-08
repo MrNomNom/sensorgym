@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2-alpha
+
+- Several kinds of model: Linear, Trees, CNN and Sequence (GRU). Each sensor picks one under *Model*, or *Auto*
+  (the default) trains every one that can and keeps the simplest that does best on held-out time. Every
+  model's score is shown after training.
+
 ## 0.0.1-alpha
 
 First public release, an early alpha.
