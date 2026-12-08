@@ -1,0 +1,6 @@
+numpy==2.5.5
+lightgbm==4.7.0
+paho-mqtt==2.2.0
+# The CNN; the CPU build is enough and much smaller. Without it SensorGym trains trees only.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0

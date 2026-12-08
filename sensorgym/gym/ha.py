@@ -1,0 +1,79 @@
+"""Home Assistant's REST API (inside the app through the Supervisor's proxy) and MQTT,
+where the smart sensors are published with MQTT discovery."""
+
+import datetime
+import json
+import urllib.error
+import urllib.request
+
+AVAIL = "sensorgym/status"
+
+
+class HA:
+    def __init__(self, url, token, timeout=8):
+        self.url, self.token, self.timeout = (url or "").rstrip("/"), token or "", timeout
+        self.error = None if self.url else "Home Assistant is not set up (HA_URL, HA_TOKEN)"
+
+    def _get(self, path):
+        req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + self.token})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                out = json.loads(r.read())
+            self.error = None
+            return out
+        except urllib.error.HTTPError as e:
+            self.error = f"Home Assistant said {e.code}"
+        except (OSError, ValueError) as e:
+            self.error = f"cannot reach Home Assistant: {e}"
+        return None
+
+    def states(self):
+        """{entity_id: state object}, or None when Home Assistant cannot be reached."""
+        v = self._get("/api/states") if self.url else None
+        return None if v is None else {s["entity_id"]: s for s in v}
+
+
+def last_changed(s):
+    try:
+        return datetime.datetime.fromisoformat(s["last_changed"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class Mqtt:
+    def __init__(self, host, port=1883, user=None, password=None, on_connect=None):
+        import paho.mqtt.client as mqtt
+        self.connected = False
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="sensorgym")
+        if user:
+            self.c.username_pw_set(user, password)
+        self.c.will_set(AVAIL, "offline", retain=True)
+
+        def connected(c, _u, _f, rc, _p=None):
+            self.connected = not rc.is_failure
+            if self.connected:
+                c.publish(AVAIL, "online", retain=True)
+                on_connect and on_connect()
+
+        self.c.on_connect = connected
+        self.c.on_disconnect = lambda *a: setattr(self, "connected", False)
+        self.c.connect_async(host, int(port))
+        self.c.loop_start()
+
+    def publish(self, topic, payload, retain=False):
+        self.c.publish(topic, payload if isinstance(payload, str) else json.dumps(payload), retain=retain)
+
+
+def config_topic(slug):
+    return f"homeassistant/sensor/sensorgym_{slug}/config"
+
+
+def discovery(sensor):
+    slug = sensor["slug"]
+    return {"name": None, "unique_id": f"sensorgym_{slug}", "default_entity_id": f"sensor.{slug}",
+            "state_topic": f"sensorgym/{slug}/state", "json_attributes_topic": f"sensorgym/{slug}/attributes",
+            "availability_topic": AVAIL, "device_class": "enum", "options": sensor["classes"],
+            "icon": "mdi:dumbbell",
+            "device": {"identifiers": [f"sensorgym_{slug}"], "name": sensor["name"], "manufacturer": "SensorGym",
+                       "model": "Smart sensor"},
+            "origin": {"name": "SensorGym"}}

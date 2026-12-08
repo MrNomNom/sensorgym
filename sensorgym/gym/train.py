@@ -1,0 +1,215 @@
+"""Training a smart sensor, with what the presence-goose bench learned:
+
+* A window's label is what a person said about the moment it ends. The first and last
+  MARGIN_S of a label teach nothing: nobody knows the exact second things changed.
+* Test on time it did not learn from: windows are split by half hour (never window by
+  window, which shares minutes between train and test), with every state held out at
+  least once. The score says how it does on another day, not on the minutes it saw.
+* Sealed answers (the daily random question) are never learned from, nor is anything
+  within EMBARGO_S of them: they only score.
+* LightGBM on window summaries is the baseline. The CNN is kept only when it is clearly
+  better on the same held-out windows, and a new model goes live only when it is at
+  least as good as the one running, on the same windows.
+* A person's labels count fully, a system's suggestions half (store.WEIGHT).
+"""
+
+import bisect
+import datetime
+import os
+import pickle
+import random
+from collections import Counter
+
+import numpy as np
+
+from . import features as F
+from .store import WEIGHT
+
+MARGIN_S = 10
+BLOCK_S = 1800
+EMBARGO_S = 900
+MIN_PER_CLASS = 20
+CNN_MIN = 200
+CNN_MARGIN = 0.02
+
+
+class TrainError(Exception):
+    pass
+
+
+class Model:
+    def __init__(self, kind, classes, enc, steps, core):
+        self.kind, self.classes, self.enc, self.steps, self.core = kind, list(classes), enc, steps, core
+
+    def proba_x(self, X):
+        if self.kind == "cnn":
+            from . import cnn
+            return cnn.proba(self.core, X)
+        p = np.asarray(self.core.predict(F.summary(X)))
+        return np.stack([1 - p, p], 1) if p.ndim == 1 else p
+
+    def proba(self, samples, ends):
+        return self.proba_x(F.windows(self.enc.matrix(samples), ends, self.steps))
+
+
+def load(path):
+    with open(path, "rb") as f:
+        return pickle.load(f)
+
+
+def dataset(store, sensor):
+    """(runs, items): runs are the samples around each finished label, items the windows
+    they label: {run, i, t, cls, w, sealed, group}."""
+    steps, window = F.steps_of(sensor), sensor["window"]
+    runs, items, seen = [], [], {}
+    for lab in sorted((l for l in store.labels(sensor["id"]) if l["end"] is not None), key=lambda l: l["start"]):
+        samples = store.samples(sensor["id"], lab["start"] - window * F.GAP, lab["end"])
+        runs.append(samples)
+        for i, (t, _) in enumerate(samples):
+            if not (lab["start"] + MARGIN_S <= t <= lab["end"] - MARGIN_S and F.whole(samples, i, steps, window)):
+                continue
+            if t in seen:                      # labels overlap here
+                prev = items[seen[t]]
+                if prev and prev["cls"] != lab["cls"]:
+                    items[seen[t]] = None      # ...and disagree: nobody knows
+                elif prev:
+                    prev["sealed"] |= bool(lab["sealed"])
+                continue
+            seen[t] = len(items)
+            items.append({"run": len(runs) - 1, "i": i, "t": t, "cls": lab["cls"], "w": WEIGHT[lab["how"]],
+                          "sealed": bool(lab["sealed"]), "group": int(t // BLOCK_S)})
+    items = [x for x in items if x]
+    sealed = sorted(x["t"] for x in items if x["sealed"])
+    near = lambda t: bisect.bisect_left(sealed, t - EMBARGO_S) < bisect.bisect_right(sealed, t + EMBARGO_S)
+    return runs, [x for x in items if x["sealed"] or not near(x["t"])]
+
+
+def split(items, test_fraction=0.25, seed=7):
+    """(train, test) by half hour, every state with at least one half hour held out."""
+    rng = random.Random(seed)
+    by_class = {}
+    for x in items:
+        by_class.setdefault(x["cls"], set()).add(x["group"])
+    test = set()
+    for c in sorted(by_class):
+        gs = sorted(by_class[c])
+        if len(gs) < 2:
+            raise TrainError(f"teach “{c}” at two different times, half an hour or more apart: "
+                             "one of them is kept back to test on")
+        if not set(gs) & test:
+            test.add(rng.choice(gs))
+    rest = sorted({x["group"] for x in items} - test)
+    rng.shuffle(rest)
+    while rest and len(test) < round((len(test) + len(rest)) * test_fraction):
+        test.add(rest.pop())
+    train = [x for x in items if x["group"] not in test]
+    held = [x for x in items if x["group"] in test]
+    missing = set(by_class) - {x["cls"] for x in train}
+    if missing:
+        raise TrainError(f"nothing left to learn “{sorted(missing)[0]}” from once the test time is kept back: "
+                         "teach it once more, at another time")
+    return train, held
+
+
+def score(p, y, classes):
+    conf = {a: {b: 0 for b in classes} for a in classes}
+    for yi, pi in zip(y, np.asarray(p).argmax(1) if len(y) else []):
+        conf[classes[yi]][classes[pi]] += 1
+    n = len(y)
+    recall = {c: (round(conf[c][c] / sum(conf[c].values()), 3) if sum(conf[c].values()) else None) for c in classes}
+    return {"accuracy": round(sum(conf[c][c] for c in classes) / n, 3) if n else None, "recall": recall,
+            "confusion": conf, "n": n}
+
+
+def proba_items(model, runs, xs):
+    """A model's probabilities for items, encoding with its own encoder."""
+    out = np.zeros((len(xs), len(model.classes)))
+    by_run = {}
+    for k, x in enumerate(xs):
+        by_run.setdefault(x["run"], []).append(k)
+    for r, ks in by_run.items():
+        out[ks] = model.proba(runs[r], [xs[k]["i"] for k in ks])
+    return out
+
+
+def _trees(Xs, y, w, n):
+    import lightgbm as lgb
+    params = {"objective": "multiclass", "num_class": n, "learning_rate": 0.1, "num_leaves": 15,
+              "min_data_in_leaf": 5, "feature_fraction": 0.9, "bagging_fraction": 0.9, "bagging_freq": 1,
+              "verbose": -1, "seed": 7}
+    if n == 2:
+        params.update(objective="binary")
+        params.pop("num_class")
+    return lgb.train(params, lgb.Dataset(Xs, y, weight=w), num_boost_round=100)
+
+
+def _cnn_available():
+    try:
+        import torch  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def train(store, sensor, models_dir, log=print):
+    classes, steps = sensor["classes"], F.steps_of(sensor)
+    runs, items = dataset(store, sensor)
+    pool = [x for x in items if not x["sealed"]]
+    sealed = [x for x in items if x["sealed"]]
+    counts = Counter(x["cls"] for x in pool)
+    short = [c for c in classes if counts[c] < MIN_PER_CLASS]
+    if short:
+        raise TrainError("not enough labelled time yet: " + ", ".join(
+            f"“{c}” has {counts[c]} windows of {MIN_PER_CLASS}" for c in short))
+    tr, te = split(pool)
+    log(f"{len(tr)} windows to learn from, {len(te)} held out to test on, {len(sealed)} sealed")
+
+    # shortcut: the encoder's states and scales come from every sample, held-out ones included (no labels
+    # are used); fit it on training runs only if a score ever looks too good.
+    enc = F.Encoder(sensor["hints"], [s for r in runs for s in r])
+    mats = [enc.matrix(r) for r in runs]
+    X = lambda xs: np.stack([mats[x["run"]][x["i"] - steps + 1:x["i"] + 1].T for x in xs]) if xs else \
+        np.zeros((0, enc.channels, steps), dtype=np.float32)
+    Y = lambda xs: np.array([classes.index(x["cls"]) for x in xs], dtype=np.int64)
+    Xtr, ytr, wtr = X(tr), Y(tr), np.array([x["w"] for x in tr], dtype=np.float32)
+    Xte, yte = X(te), Y(te)
+
+    trees = Model("trees", classes, enc, steps, _trees(F.summary(Xtr), ytr, wtr, len(classes)))
+    m = {"classes": classes, "counts": dict(counts), "train_windows": len(tr), "test_windows": len(te),
+         "trees": score(trees.proba_x(Xte), yte, classes), "cnn": None}
+    log(f"trees: {m['trees']['accuracy']:.1%} on held-out time")
+    best = trees
+    if _cnn_available() and steps >= 16 and len(tr) >= CNN_MIN:
+        from . import cnn
+        net = Model("cnn", classes, enc, steps, cnn.fit(Xtr, ytr, wtr, len(classes)))
+        m["cnn"] = score(net.proba_x(Xte), yte, classes)
+        log(f"CNN: {m['cnn']['accuracy']:.1%} on held-out time")
+        if m["cnn"]["accuracy"] >= m["trees"]["accuracy"] + CNN_MARGIN:
+            best = net
+    else:
+        log("CNN skipped: it needs PyTorch, a window of 16 samples or more and "
+            f"{CNN_MIN} windows to learn from")
+    m["kind"] = best.kind
+    m["candidate"] = m[best.kind]
+    m["sealed"] = score(proba_items(best, runs, sealed), Y(sealed), classes) if sealed else None
+
+    m["current"] = None
+    cur = store.deployed(sensor["id"])
+    if cur:
+        try:
+            old = load(cur["path"])
+            if old.classes == classes and old.steps == steps:
+                m["current"] = dict(score(proba_items(old, runs, te), yte, classes), version=cur["version"])
+        except Exception as e:  # an unreadable old model just loses the comparison
+            log(f"the running model could not be scored: {e}")
+    m["beats_current"] = m["current"] is None or m["candidate"]["accuracy"] >= m["current"]["accuracy"]
+
+    version = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    os.makedirs(models_dir, exist_ok=True)
+    path = os.path.join(models_dir, f"{sensor['slug']}-{version}.pkl")
+    with open(path, "wb") as f:
+        pickle.dump(best, f)
+    store.add_model(sensor["id"], version, path, best.kind, m, m["beats_current"])
+    log(("now running: " if m["beats_current"] else "kept the running model, this one did worse: ")
+        + f"{best.kind} {version}")
+    return m

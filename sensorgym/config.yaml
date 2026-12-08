@@ -1,0 +1,17 @@
+name: SensorGym
+version: "0.1.0"
+slug: sensorgym
+description: Smart sensors that learn from your Home Assistant entities, and say how sure and how accurate they are
+url: https://github.com/MrNomNom/sensorgym
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:dumbbell
+panel_title: SensorGym
+homeassistant_api: true
+services:
+  - mqtt:want

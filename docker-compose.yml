@@ -1,0 +1,21 @@
+# SensorGym outside Home Assistant's app store: any Docker host that reaches Home Assistant and MQTT.
+# Put HA_TOKEN (a long-lived access token) and MQTT_PASSWORD in .env next to this file, never here.
+services:
+  sensorgym:
+    build: sensorgym
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    environment:
+      HA_URL: http://homeassistant.local:8123
+      HA_TOKEN: ${HA_TOKEN}
+      MQTT_HOST: homeassistant.local
+      MQTT_PORT: "1883"
+      MQTT_USER: ${MQTT_USER:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      DATA_DIR: /data
+      TZ: ${TZ:-UTC}
+    volumes:
+      - sensorgym-data:/data
+volumes:
+  sensorgym-data:

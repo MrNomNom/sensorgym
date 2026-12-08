@@ -1,0 +1,197 @@
+import json
+import threading
+import time
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import numpy as np
+import pytest
+
+from gym import features as F
+from gym import questions as Q
+from gym import train as T
+from gym.store import Store
+
+HINTS = ["binary_sensor.motion", "sensor.power", "media_player.tv"]
+DAY = time.mktime(time.strptime("2026-12-01 08:00", "%Y-%m-%d %H:%M"))
+
+
+def make_sensor(store, **kw):
+    d = dict(slug="smart_occupancy", name="Smart occupancy", classes=["empty", "occupied"], hints=HINTS,
+             interval=2, window=40)
+    d.update(kw)
+    return store.sensor(store.save_sensor(d))
+
+
+def record(store, sensor, t0, cls, minutes, rng):
+    """Samples for `minutes` of a room that is `cls`; returns the end time."""
+    t, last = t0, {e: t0 - 600 for e in HINTS}
+    motion = "off"
+    while t < t0 + minutes * 60:
+        if cls == "occupied" and rng.random() < 0.15:
+            motion = "on" if motion == "off" else "off"
+            last["binary_sensor.motion"] = t
+        elif cls == "empty":
+            motion = "off"
+        power = (80 if cls == "occupied" else 5) + rng.normal(0, 4)
+        tv = "playing" if cls == "occupied" and rng.random() < 0.7 else "off"
+        store.add_sample(sensor["id"], t, {"binary_sensor.motion": [motion, last["binary_sensor.motion"]],
+                                            "sensor.power": [f"{power:.1f}", t], "media_player.tv": [tv, last["media_player.tv"]]})
+        t += 2
+    return t
+
+
+def teach(store, sensor, sessions, seed=1):
+    rng = np.random.default_rng(seed)
+    for t0, cls in sessions:
+        end = record(store, sensor, t0, cls, 10, rng)
+        store.add_label(sensor["id"], t0, end, cls, "taught")
+
+
+SESSIONS = [(DAY + k * 2400, c) for k, c in enumerate(["empty", "occupied"] * 4)]
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(str(tmp_path / "db.sqlite"))
+
+
+def test_encoder_numbers_and_states():
+    samples = [(100.0, {"sensor.power": ["5.0", 90], "media_player.tv": ["off", 50]}),
+               (102.0, {"sensor.power": ["15.0", 102], "media_player.tv": ["playing", 101]})]
+    enc = F.Encoder(["sensor.power", "media_player.tv", "light.gone"], samples)
+    assert enc.spec[0][0] == "num" and enc.spec[1] == ("cat", ["off", "playing"]) and enc.spec[2] == ("cat", [])
+    m = enc.matrix(samples)
+    assert m.shape == (2, enc.channels) == (2, 1 + 2 + 3 + 2)
+    assert m[0, 0] == pytest.approx(-1) and m[1, 0] == pytest.approx(1)     # (x - mean) / std
+    assert list(m[1, 1:3]) == [0, 1]
+
+
+def test_save_sensor_checks_input(store):
+    with pytest.raises(ValueError):
+        store.save_sensor(dict(slug="Bad Id", classes=["a", "b"], hints=HINTS))
+    with pytest.raises(ValueError):
+        store.save_sensor(dict(slug="ok", classes=["a"], hints=HINTS))
+    make_sensor(store)
+    with pytest.raises(ValueError, match="already exists"):
+        make_sensor(store)
+
+
+def test_split_keeps_every_state_in_test_and_train(store):
+    s = make_sensor(store)
+    teach(store, s, SESSIONS)
+    _, items = T.dataset(store, s)
+    tr, te = T.split(items)
+    assert {x["cls"] for x in tr} == {x["cls"] for x in te} == {"empty", "occupied"}
+    assert not {x["group"] for x in tr} & {x["group"] for x in te}
+
+
+def test_one_session_per_state_is_refused(store):
+    s = make_sensor(store)
+    teach(store, s, SESSIONS[:2])
+    with pytest.raises(T.TrainError, match="two different times"):
+        T.train(store, s, "/tmp/unused", log=lambda m: None)
+
+
+def test_label_margins_and_conflicts(store):
+    s = make_sensor(store)
+    teach(store, s, SESSIONS[:1])
+    lab = store.labels(s["id"])[0]
+    _, items = T.dataset(store, s)
+    assert items and min(x["t"] for x in items) >= lab["start"] + T.MARGIN_S
+    store.add_label(s["id"], lab["start"], lab["end"], "occupied", "marked")     # says the opposite
+    assert T.dataset(store, s)[1] == []
+
+
+def test_train_deploys_then_compares(store, tmp_path):
+    s = make_sensor(store)
+    teach(store, s, SESSIONS)
+    m = T.train(store, s, str(tmp_path), log=lambda x: None)
+    assert m["candidate"]["accuracy"] >= 0.95 and m["beats_current"] and m["current"] is None
+    dep = store.deployed(s["id"])
+    model = T.load(dep["path"])
+    samples = store.samples(s["id"], SESSIONS[1][0], SESSIONS[1][0] + 300)
+    assert model.classes[model.proba(samples, [len(samples) - 1])[0].argmax()] == "occupied"
+    m2 = T.train(store, s, str(tmp_path), log=lambda x: None)
+    assert m2["current"]["version"] == dep["version"]
+
+
+def test_sealed_answers_never_train(store, tmp_path):
+    s = make_sensor(store)
+    teach(store, s, SESSIONS)
+    lab = store.labels(s["id"])[-1]                           # the first session, empty
+    store.add_label(s["id"], lab["start"] + 200, lab["start"] + 240, "empty", "answered", sealed=True)
+    _, items = T.dataset(store, s)
+    sealed = [x for x in items if x["sealed"]]
+    assert sealed
+    near = [x for x in items if not x["sealed"] and abs(x["t"] - sealed[0]["t"]) < T.EMBARGO_S]
+    assert near == []
+    m = T.train(store, s, str(tmp_path), log=lambda x: None)
+    assert m["sealed"]["n"] == len(sealed)
+
+
+def test_unsure_moments():
+    preds = [{"ts": 1000 + 2 * k, "cls": "a", "conf": 0.9} for k in range(10)]
+    preds += [{"ts": 1020 + 2 * k, "cls": "a", "conf": 0.5} for k in range(8)]
+    assert Q.unsure_moments(preds) == [1020]
+    flips = [{"ts": 2000 + 5 * k, "cls": "ab"[k % 2], "conf": 0.9} for k in range(5)]
+    assert Q.unsure_moments(flips)
+
+
+def test_questions_ask_hide_and_answer(store, monkeypatch):
+    s = make_sensor(store)
+    day = "2026-12-01"
+    t = Q.drawn(day, s["id"])
+    rng = np.random.default_rng(3)
+    record(store, s, t - 300, "occupied", 10, rng)
+    store.add_prediction(s["id"], t, "empty", 0.8)
+    assert Q.scan(store, s, now=t + Q.WAIT_S + 1) == 1
+    q = store.questions(s["id"], day)[0]
+    assert q["kind"] == "random" and q["sealed"] and q["guess"] == "empty"
+    assert "guess" not in Q.view(q, day) and Q.view(q, "2026-12-02")["guess"] == "empty"
+    assert Q.scan(store, s, now=t + Q.WAIT_S + 60) == 0
+    monkeypatch.setattr(Q, "day_of", lambda _t: day)
+    Q.answer(store, s, q["id"], "occupied")
+    lab = store.labels(s["id"])[0]
+    assert lab["how"] == "answered" and lab["sealed"] and lab["cls"] == "occupied"
+    assert Q.checked(store, s["id"]) == (0.0, 1)
+    with pytest.raises(ValueError):
+        Q.answer(store, s, q["id"], "empty")
+
+
+def test_api(tmp_path):
+    from gym.main import App
+    from gym.server import make_handler
+    app = App({"ha_url": None, "ha_token": None, "data": str(tmp_path), "port": 0, "ingress": False, "mqtt": None})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}/"
+
+    def call(path, method="GET", body=None):
+        req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read()) if path.startswith("api") else r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    assert call("")[0] == 200 and call("app.js")[0] == 200
+    code, out = call("api/sensors", "POST", dict(slug="room", name="Room", classes=["empty", "occupied"], hints=HINTS))
+    sid = out["id"]
+    assert call("api/sensors", "POST", dict(slug="room", classes=["a", "b"], hints=HINTS))[0] == 400
+    assert call(f"api/sensors/{sid}/teach", "POST", {"cls": "occupied"})[0] == 200
+    assert call(f"api/sensors/{sid}")[1]["teaching"]["cls"] == "occupied"
+    assert call(f"api/sensors/{sid}/teach", "POST", {"cls": None})[0] == 200
+    assert call(f"api/sensors/{sid}/teach", "POST", {"cls": "nonsense"})[0] == 400
+    assert call(f"api/sensors/{sid}/labels", "POST", {"start": time.time() - 600, "end": time.time(), "cls": "empty"})[0] == 200
+    detail = call(f"api/sensors/{sid}")[1]
+    assert sorted(l["how"] for l in detail["labels"]) == ["marked", "taught"]
+    assert call(f"api/sensors/{sid}/train", "POST")[0] == 200
+    for _ in range(50):
+        job = call(f"api/sensors/{sid}")[1]["job"]
+        if not job["running"]:
+            break
+        time.sleep(0.1)
+    assert "not enough" in job["error"]
+    assert call(f"api/sensors/{sid}", "DELETE")[0] == 200 and call(f"api/sensors/{sid}")[0] == 404
+    srv.shutdown()
