@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0
+## 0.0.1-alpha
 
-First public release.
+First public release, an early alpha.
 
 - Smart sensors with any states, learning from any Home Assistant entities as hints.
 - History: a new sensor loads its hints' last days from the recorder; label them on a timeline.
@@ -13,3 +13,6 @@ First public release.
 - MQTT discovery: `sensor.<id>` with confidence, probabilities, accuracy and availability.
 - Options: history to load, how long to keep unlabelled samples, notifications, log level.
 - Demo mode (`DEMO=1`) to try it without Home Assistant.
+- Each smart sensor has its own timing, under *Timing* when you edit it: how long the test blocks are (30 min by
+  default), how much of each label's start and end is left out (10 s) and when *It is … now* stops by itself
+  (30 min). Shorter test blocks let you train on labels from one evening.

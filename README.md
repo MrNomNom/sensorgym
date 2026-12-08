@@ -133,8 +133,8 @@ Then open http://localhost:8099.
 ## FAQ
 
 **How much labelling does it need?**
-Each state needs at least two separate stretches, half an hour or more apart: one of them is held out
-for testing. A handful of 30–60 minute stretches per state, on different days, is a good start. Labels
+Each state needs at least two separate stretches, half an hour or more apart (a setting on each sensor):
+one of them is held out for testing. A handful of 30–60 minute stretches per state, on different days, is a good start. Labels
 spanning different situations matter more than more of the same.
 
 **How much disk does it use?**

@@ -32,7 +32,6 @@ from .ha import HA, Mqtt, config_topic, discovery, last_changed
 from .store import KEEP_DAYS, Store
 
 log = logging.getLogger("sensorgym")
-MAX_TEACH_S = 30 * 60
 PUBLISH_EVERY_S = 60
 SCAN_EVERY_S = 300
 
@@ -222,8 +221,8 @@ class App:
             self.store.add_sample(s["id"], now, {e: [states[e]["state"], last_changed(states[e])]
                                                  for e in s["hints"] if e in states})
             lab = self.store.open_label(s["id"])
-            if lab and now - lab["start"] > MAX_TEACH_S:
-                self.store.close_label(lab["id"], lab["start"] + MAX_TEACH_S)
+            if lab and now - lab["start"] > s["teach_max"]:
+                self.store.close_label(lab["id"], lab["start"] + s["teach_max"])
             try:
                 self.infer(s, now)
             except Exception:

@@ -1,5 +1,5 @@
 name: SensorGym
-version: "1.0.0"
+version: "0.0.1-alpha"
 slug: sensorgym
 description: Smart sensors that learn from your Home Assistant entities, and say how sure and how accurate they are
 url: https://github.com/MrNomNom/sensorgym

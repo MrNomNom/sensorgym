@@ -26,6 +26,7 @@ Open **SensorGym** from the sidebar and press **New smart sensor**.
 | Sample every | how often it reads the hints, 2 s by default. Longer is fine for slow things (laundry, heating) |
 | Look back | how much recent time it looks at for one answer, 120 s by default. A motion sensor that fired 90 s ago still counts |
 | Hints | the entities it learns from |
+| Timing | under *Timing*: **test blocks** (30 min), the stretches of time held out to test on; **label edges left out** (10 s); and after how long **teaching stops** by itself (30 min) |
 
 ### Choosing hints
 
@@ -54,17 +55,18 @@ Press **Label past time on the timeline**:
 
 Good labels:
 
-- **Each state at several different times**, at least two of them half an hour or more apart. One of those
-  times is held back to test on, and training refuses to start without that.
+- **Each state at several different times**, at least two of them a test block (half an hour by default) or more
+  apart. One of those times is held back to test on, and training refuses to start without that. Shorter test
+  blocks, under the sensor's *Timing*, need less labelling, but the score then says less about other days.
 - **Variety beats quantity.** An evening reading in silence teaches more than a third evening in front of the TV.
 - **Only what you are sure of.** Leave out the stretch around someone arriving: the first and last 10 seconds of
-  every label are ignored anyway.
+  every label are ignored anyway (*label edges left out*).
 - Labels that overlap and disagree cancel each other out.
 
 ### Teach it now
 
 Press **It is … now** and keep it that way. Press **Stop teaching** when it stops being true (it stops by itself after
-30 minutes). Or say what *the last N minutes* were.
+30 minutes, or what *teaching stops after* says). Or say what *the last N minutes* were.
 
 ### Train
 
@@ -172,7 +174,7 @@ too. Uninstalling the app removes its data folder.
 | *MQTT not set up* in the header | Install the Mosquitto broker app and the MQTT integration, then restart SensorGym. |
 | *MQTT not connected* | Check the Mosquitto broker app is running, and read SensorGym's log. |
 | Nothing on the timeline | The hints have no recorder history: check they are not excluded from the recorder. New samples appear as they come. |
-| *teach “x” at two different times* | Label that state once more, at least half an hour away from its other labels. |
+| *teach “x” at two different times* | Label that state once more, at least a test block (half an hour by default) away from its other labels, or shorten the test blocks under the sensor's *Timing*. |
 | *not enough labelled time yet* | Every state needs at least 20 windows (40 s at 2 s sampling) outside the label edges. |
 | The entity is *unavailable* | Open its page: it says whether it needs training, or is waiting for a full window of hints. |
 | Accuracy is high but it is often wrong | Look at `checked_accuracy`, and answer questions. Label the situations it gets wrong. |

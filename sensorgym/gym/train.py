@@ -1,8 +1,8 @@
 """Training a smart sensor, with what the presence-goose bench learned:
 
 * A window's label is what a person said about the moment it ends. The first and last
-  MARGIN_S of a label teach nothing: nobody knows the exact second things changed.
-* Test on time it did not learn from: windows are split by half hour (never window by
+  seconds of a label (the sensor's edge, 10 s by default) teach nothing: nobody knows the exact second things changed.
+* Test on time it did not learn from: windows are split into blocks, half an hour by default (never window by
   window, which shares minutes between train and test), with every state held out at
   least once. The score says how it does on another day, not on the minutes it saw.
 * Sealed answers (the daily random question) are never learned from, nor is anything
@@ -24,10 +24,8 @@ from collections import Counter
 import numpy as np
 
 from . import features as F
-from .store import WEIGHT
+from .store import TIMING, WEIGHT
 
-MARGIN_S = 10
-BLOCK_S = 1800
 EMBARGO_S = 900
 MIN_PER_CLASS = 20
 CNN_MIN = 200
@@ -64,11 +62,12 @@ def dataset(store, sensor):
     they label: {run, i, t, cls, w, sealed, group}."""
     steps, window = F.steps_of(sensor), sensor["window"]
     runs, items, seen = [], [], {}
+    edge, block = sensor.get("edge", TIMING["edge"]), sensor.get("block", TIMING["block"])
     for lab in sorted((l for l in store.labels(sensor["id"]) if l["end"] is not None), key=lambda l: l["start"]):
         samples = store.samples(sensor["id"], lab["start"] - window * F.GAP, lab["end"])
         runs.append(samples)
         for i, (t, _) in enumerate(samples):
-            if not (lab["start"] + MARGIN_S <= t <= lab["end"] - MARGIN_S and F.whole(samples, i, steps, window)):
+            if not (lab["start"] + edge <= t <= lab["end"] - edge and F.whole(samples, i, steps, window)):
                 continue
             if t in seen:                      # labels overlap here
                 prev = items[seen[t]]
@@ -79,15 +78,15 @@ def dataset(store, sensor):
                 continue
             seen[t] = len(items)
             items.append({"run": len(runs) - 1, "i": i, "t": t, "cls": lab["cls"], "w": WEIGHT[lab["how"]],
-                          "sealed": bool(lab["sealed"]), "group": int(t // BLOCK_S)})
+                          "sealed": bool(lab["sealed"]), "group": int(t // block)})
     items = [x for x in items if x]
     sealed = sorted(x["t"] for x in items if x["sealed"])
     near = lambda t: bisect.bisect_left(sealed, t - EMBARGO_S) < bisect.bisect_right(sealed, t + EMBARGO_S)
     return runs, [x for x in items if x["sealed"] or not near(x["t"])]
 
 
-def split(items, test_fraction=0.25, seed=7):
-    """(train, test) by half hour, every state with at least one half hour held out."""
+def split(items, block=TIMING["block"], test_fraction=0.25, seed=7):
+    """(train, test) by block (items' group), every state with at least one block held out."""
     rng = random.Random(seed)
     by_class = {}
     for x in items:
@@ -96,8 +95,8 @@ def split(items, test_fraction=0.25, seed=7):
     for c in sorted(by_class):
         gs = sorted(by_class[c])
         if len(gs) < 2:
-            raise TrainError(f"teach “{c}” at two different times, half an hour or more apart: "
-                             "one of them is kept back to test on")
+            raise TrainError(f"teach “{c}” at two different times, {duration(block)} or more apart: one of them "
+                             "is kept back to test on. Shorter test blocks are in the sensor's settings")
         if not set(gs) & test:
             test.add(rng.choice(gs))
     rest = sorted({x["group"] for x in items} - test)
@@ -111,6 +110,10 @@ def split(items, test_fraction=0.25, seed=7):
         raise TrainError(f"nothing left to learn “{sorted(missing)[0]}” from once the test time is kept back: "
                          "teach it once more, at another time")
     return train, held
+
+
+def duration(sec):
+    return f"{sec / 3600:g} h" if sec >= 3600 and sec % 1800 == 0 else f"{sec / 60:g} min"
 
 
 def score(p, y, classes):
@@ -167,7 +170,7 @@ def train(store, sensor, models_dir, log=print):
         k = math.ceil(len(pool) / MAX_WINDOWS)
         pool = pool[::k]
         log(f"long labels: learning from one window in {k}")
-    tr, te = split(pool)
+    tr, te = split(pool, sensor.get("block", TIMING["block"]))
     log(f"{len(tr)} windows to learn from, {len(te)} held out to test on, {len(sealed)} sealed")
 
     # shortcut: the encoder's states and scales come from every sample, held-out ones included (no labels

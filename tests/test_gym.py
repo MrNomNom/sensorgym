@@ -94,12 +94,40 @@ def test_one_session_per_state_is_refused(store):
         T.train(store, s, "/tmp/unused", log=lambda m: None)
 
 
+def test_test_blocks_are_a_setting(store, tmp_path):
+    s = make_sensor(store)
+    rng = np.random.default_rng(3)
+    for k, cls in enumerate(["empty", "occupied"] * 2):       # four 3-minute labels inside one half hour
+        t0 = DAY + k * 240
+        store.add_label(s["id"], t0, record(store, s, t0, cls, 3, rng), cls, "marked")
+    with pytest.raises(T.TrainError, match="30 min or more apart"):
+        T.train(store, s, str(tmp_path), log=lambda m: None)
+    store.save_sensor({**s, "block": 300}, s["id"])
+    s = store.sensor(s["id"])
+    assert (s["block"], s["edge"], s["teach_max"]) == (300, 10, 1800)
+    assert T.train(store, s, str(tmp_path), log=lambda m: None)["candidate"]["accuracy"] is not None
+    with pytest.raises(ValueError, match="twice the look back"):
+        store.save_sensor({**s, "window": 200}, s["id"])
+
+
+def test_old_databases_get_the_old_timing(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.sqlite")
+    db.execute("CREATE TABLE sensors (id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, classes TEXT"
+               " NOT NULL, hints TEXT NOT NULL, interval REAL NOT NULL, window REAL NOT NULL, created REAL NOT NULL)")
+    db.execute("INSERT INTO sensors VALUES (1, 'a', 'A', '[\"x\",\"y\"]', '[\"sensor.p\"]', 2, 120, 0)")
+    db.commit()
+    db.close()
+    s = Store(str(tmp_path / "old.sqlite")).sensor(1)
+    assert (s["block"], s["edge"], s["teach_max"]) == (1800, 10, 1800)
+
+
 def test_label_margins_and_conflicts(store):
     s = make_sensor(store)
     teach(store, s, SESSIONS[:1])
     lab = store.labels(s["id"])[0]
     _, items = T.dataset(store, s)
-    assert items and min(x["t"] for x in items) >= lab["start"] + T.MARGIN_S
+    assert items and min(x["t"] for x in items) >= lab["start"] + s["edge"]
     store.add_label(s["id"], lab["start"], lab["end"], "occupied", "marked")     # says the opposite
     assert T.dataset(store, s)[1] == []
 

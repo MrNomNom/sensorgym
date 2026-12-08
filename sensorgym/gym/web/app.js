@@ -51,7 +51,8 @@ async function list() {
 // ---------------------------------------------------------------- new / edit
 let entities = null;
 async function form(id) {
-  const s = id ? await api("sensors/" + id) : { name: "", slug: "", classes: ["empty", "occupied"], hints: [], interval: 2, window: 120 };
+  const s = id ? await api("sensors/" + id) : { name: "", slug: "", classes: ["empty", "occupied"], hints: [], interval: 2, window: 120,
+    block: 1800, edge: 10, teach_max: 1800 };
   const chosen = new Set(s.hints);
   $("#main").innerHTML = `<div class="card"><h2>${id ? "Edit " + esc(s.name) : "New smart sensor"}</h2>
     <label class="field"><span>Name</span><input type="text" id="f-name" value="${esc(s.name)}" placeholder="Living room occupancy"></label>
@@ -61,6 +62,12 @@ async function form(id) {
       <label class="field"><span>Sample every (s)</span><input type="number" id="f-interval" min="1" max="60" value="${s.interval}"></label>
       <label class="field"><span>Look back (s)</span><input type="number" id="f-window" min="8" max="3600" value="${s.window}"></label>
     </div>
+    <details style="margin-bottom:12px"><summary>Timing</summary><div class="row" style="margin-top:8px">
+      <label class="field"><span>Test blocks (min)</span><input type="number" id="f-block" min="5" max="1440" value="${s.block / 60}"></label>
+      <label class="field"><span>Label edges left out (s)</span><input type="number" id="f-edge" min="0" max="600" value="${s.edge}"></label>
+      <label class="field"><span>Teaching stops after (min)</span><input type="number" id="f-teach" min="1" max="720" value="${s.teach_max / 60}"></label>
+    </div><p class="muted">Training holds out whole blocks of time to test on, so each state needs labels in two
+      different blocks. Shorter blocks need less labelling, but the score is less honest about other days.</p></details>
     <label class="field"><span>Hints: the entities it learns from (<b id="f-count">${chosen.size}</b> chosen)</span>
       <input type="text" id="f-search" placeholder="Search entities" style="width:100%;margin-bottom:6px"></label>
     <div class="pick" id="f-pick">Loading entities…</div>
@@ -84,7 +91,8 @@ async function form(id) {
   $("#f-save").onclick = async () => {
     const body = { name: $("#f-name").value, slug: $("#f-slug").value, hints: [...chosen],
       classes: $("#f-classes").value.split(",").map((c) => c.trim()).filter(Boolean),
-      interval: +$("#f-interval").value, window: +$("#f-window").value };
+      interval: +$("#f-interval").value, window: +$("#f-window").value,
+      block: $("#f-block").value * 60, edge: +$("#f-edge").value, teach_max: $("#f-teach").value * 60 };
     try {
       const out = await api(id ? "sensors/" + id : "sensors", id ? "PUT" : "POST", body);
       location.hash = "#/s/" + (id || out.id);
@@ -122,9 +130,9 @@ async function sensor(id) {
 
     <div class="card ${teach ? "teach" : ""}"><h2>Teach</h2>
       ${teach ? `<p>Teaching <b>${esc(teach.cls)}</b> for <span id="teach-t"></span>. Keep it that way, then stop.
-        It stops by itself after 30 minutes.</p><button class="primary" id="stop">Stop teaching</button>` :
+        It stops by itself after ${s.teach_max / 60} minutes.</p><button class="primary" id="stop">Stop teaching</button>` :
       `<p class="muted">Say what is happening now and keep it that way for a few minutes. Teach every state more than once,
-        at different times of day: one time is kept back to test on.</p>
+        ${s.block / 60} minutes or more apart: one time is kept back to test on.</p>
       <div class="row">${s.classes.map((c) => `<button data-teach="${esc(c)}">It is ${esc(c)} now</button>`).join("")}</div>`}
       <div class="row" style="margin-top:12px"><button onclick="location.hash='#/s/${id}/timeline'">Label past time on the timeline</button>
         <span class="muted">${s.history && s.history.running ? `loading history: day ${s.history.done} of ${s.history.days}` :
