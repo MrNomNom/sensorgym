@@ -15,6 +15,7 @@
 
 import bisect
 import datetime
+import math
 import os
 import pickle
 import random
@@ -31,6 +32,7 @@ EMBARGO_S = 900
 MIN_PER_CLASS = 20
 CNN_MIN = 200
 CNN_MARGIN = 0.02
+MAX_WINDOWS = 20000   # a day labelled on the timeline is 43,200 windows at 2 s
 
 
 class TrainError(Exception):
@@ -161,6 +163,10 @@ def train(store, sensor, models_dir, log=print):
     if short:
         raise TrainError("not enough labelled time yet: " + ", ".join(
             f"“{c}” has {counts[c]} windows of {MIN_PER_CLASS}" for c in short))
+    if len(pool) > MAX_WINDOWS:   # neighbours 2 s apart teach almost the same thing
+        k = math.ceil(len(pool) / MAX_WINDOWS)
+        pool = pool[::k]
+        log(f"long labels: learning from one window in {k}")
     tr, te = split(pool)
     log(f"{len(tr)} windows to learn from, {len(te)} held out to test on, {len(sealed)} sealed")
 

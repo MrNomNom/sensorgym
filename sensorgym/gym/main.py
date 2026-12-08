@@ -22,6 +22,7 @@ import traceback
 import urllib.request
 
 from . import features as F
+from . import history as H
 from . import questions as Q
 from . import train as T
 from .ha import HA, Mqtt, config_topic, discovery, last_changed
@@ -63,6 +64,7 @@ class App:
         self.ha = HA(s["ha_url"], s["ha_token"])
         self.live = {}          # sensor id -> {cls, conf, probs, ts, published}
         self.jobs = {}          # sensor id -> {running, log, error, metrics}
+        self.loads = {}         # sensor id -> {running, done, days, samples, error}: history being loaded
         self.models = {}        # sensor id -> (path, Model)
         self.due = {}
         self.entities = {}
@@ -179,6 +181,14 @@ class App:
             except Exception:
                 log.error(traceback.format_exc())
             time.sleep(max(0.05, 1 - (time.time() - now)))
+
+    # ------------------------------------------------------------ history
+    def start_history(self, sid, days=H.DAYS):
+        job = self.loads.get(sid)
+        if job and job["running"]:
+            raise ValueError("already loading history")
+        job = self.loads[sid] = {"running": True, "done": 0, "days": days, "samples": 0, "error": None}
+        threading.Thread(target=H.load, args=(self.ha, self.store, sid, days, job), daemon=True).start()
 
     # ------------------------------------------------------------ training
     def start_training(self, sid):

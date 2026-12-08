@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from gym import features as F
+from gym import history as H
 from gym import questions as Q
 from gym import train as T
 from gym.store import Store
@@ -193,5 +194,63 @@ def test_api(tmp_path):
             break
         time.sleep(0.1)
     assert "not enough" in job["error"]
+    tl = call(f"api/sensors/{sid}/timeline?start={time.time() - 3600}&end={time.time()}")[1]
+    assert set(tl["hints"]) == set(HINTS) and len(tl["labels"]) == 2
+    assert call(f"api/sensors/{sid}/timeline?start=10&end=5")[0] == 400
     assert call(f"api/sensors/{sid}", "DELETE")[0] == 200 and call(f"api/sensors/{sid}")[0] == 404
     srv.shutdown()
+
+
+def test_recorder_answer_parsed():
+    from gym.ha import changes
+    got = changes([[{"entity_id": "binary_sensor.motion", "state": "off", "last_changed": "2026-12-01T06:00:00+00:00",
+                     "attributes": {}}, {"state": "on", "last_changed": "2026-12-01T06:00:30+00:00"}], []])
+    import datetime
+    t0 = datetime.datetime(2026, 12, 1, 6, tzinfo=datetime.timezone.utc).timestamp()
+    assert got == {"binary_sensor.motion": [(t0, "off"), (t0 + 30, "on")]}
+
+
+class FakeRecorder:
+    """Motion on for the first 100 s of every 1000 s from DAY - 3 days; power appears a day in."""
+    error = None
+
+    def __init__(self):
+        self.calls = []
+
+    def history(self, entities, a, b):
+        self.calls.append((a, b))
+        out, t0 = {}, DAY - 3 * 86400
+        every = [(t0 + k * 1000 + d, st) for k in range(int((b - t0) // 1000) + 1) for d, st in ((0, "on"), (100, "off"))]
+        before = [x for x in every if x[0] <= a]
+        # like the recorder: the state at the start, dated to the start, then the changes
+        out["binary_sensor.motion"] = [(a, before[-1][1])] + [x for x in every if a < x[0] < b]
+        if b > DAY - 2 * 86400:
+            out["sensor.power"] = [(max(a, DAY - 2 * 86400), "42")]
+        return out
+
+
+def test_history_fills_the_days_before_the_first_sample(store):
+    s = make_sensor(store, interval=10, window=60)
+    store.add_sample(s["id"], DAY, {"sensor.power": ["42", DAY - 5]})
+    job = {"running": True, "done": 0, "days": 0, "samples": 0, "error": None}
+    rec = FakeRecorder()
+    H.load(rec, store, s["id"], 3, job)
+    assert job["error"] is None and not job["running"] and job["done"] == 3 == len(rec.calls)
+    rows = store.samples(s["id"], 0, DAY - 1)
+    assert rows[0][0] == DAY - 3 * 86400 and rows[-1][0] == DAY - 10 and len(rows) == job["samples"] == 3 * 8640
+    assert all(b - a == 10 for (a, _), (b, _) in zip(rows, rows[1:]))
+    by_t = dict(rows)
+    at = DAY - 3 * 86400 + 50 * 1000
+    assert by_t[at + 50]["binary_sensor.motion"] == ["on", at] and by_t[at + 150]["binary_sensor.motion"] == ["off", at + 100]
+    assert "sensor.power" not in by_t[DAY - 2 * 86400 - 10] and by_t[DAY - 2 * 86400]["sensor.power"][0] == "42"
+    # a day's first state keeps when it really changed, not the start of the request
+    assert by_t[DAY - 86400]["sensor.power"] == ["42", DAY - 2 * 86400]
+
+
+def test_timeline_changes_and_holes(store):
+    s = make_sensor(store, interval=2, window=8)
+    for t in [0, 2, 4, 6, 20, 22]:
+        store.add_sample(s["id"], DAY + t, {"binary_sensor.motion": ["on" if t in (4, 6) else "off", DAY]})
+    d = H.timeline(store, s, DAY, DAY + 30)
+    assert d["hints"]["binary_sensor.motion"] == [[DAY, "off"], [DAY + 4, "on"], [DAY + 8, None], [DAY + 20, "off"]]
+    assert d["hints"]["sensor.power"] == [[DAY, None]] and d["until"] == DAY + 22

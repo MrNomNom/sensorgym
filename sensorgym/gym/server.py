@@ -5,8 +5,10 @@ import logging
 import os
 import re
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import history as H
 from . import questions as Q
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -22,6 +24,7 @@ def sensor_view(app, s, full=False):
     today = Q.day_of(time.time())
     out = dict(s, live=app.live.get(sid), teaching=app.store.open_label(sid), checked_accuracy=acc,
                checked_answers=n, model=dep and {k: dep[k] for k in ("kind", "version", "metrics")},
+               history=app.loads.get(sid), first_sample=app.store.first_sample(sid),
                open_questions=[Q.view(q, today) for q in app.store.questions(sid, today) if not q["answer"]])
     if full:
         out.update(labels=app.store.labels(sid)[:200], models=app.store.models(sid)[:20], job=app.jobs.get(sid),
@@ -50,7 +53,8 @@ def make_handler(app):
         def _route(self, method):
             if app.s["ingress"] and self.client_address[0] not in (INGRESS_PROXY, "127.0.0.1"):
                 return self._send(403, {"error": "open SensorGym from Home Assistant"})
-            path = self.path.split("?")[0]
+            path, _, query = self.path.partition("?")
+            self.query = urllib.parse.parse_qs(query)
             if method == "GET" and path in STATIC:
                 name, ctype = STATIC[path]
                 with open(os.path.join(WEB, name), "rb") as f:
@@ -80,6 +84,8 @@ def make_handler(app):
                 if method == "POST":
                     sid = st.save_sensor(self._body())
                     app.announce(st.sensor(sid))
+                    if app.ha.url:
+                        app.start_history(sid)
                     return {"id": sid}
             m = re.match(r"^/api/sensors/(\d+)(/[a-z]+)?(?:/(\d+))?$", path)
             s = m and st.sensor(int(m.group(1)))
@@ -118,6 +124,15 @@ def make_handler(app):
                 if method == "DELETE" and item:
                     st.delete_label(sid, item)
                     return {"ok": True}
+            if sub == "/history" and method == "POST":
+                app.start_history(sid, max(1, min(30, int(self._body().get("days", H.DAYS)))))
+                return {"ok": True}
+            if sub == "/timeline" and method == "GET":
+                end = float(self.query.get("end", [time.time()])[0])
+                start = float(self.query.get("start", [end - 86400])[0])
+                if not 0 < end - start <= 7 * 86400:
+                    raise ValueError("show between a moment and a week")
+                return H.timeline(st, s, start, end)
             if sub == "/train" and method == "POST":
                 app.start_training(sid)
                 return {"ok": True}

@@ -121,6 +121,9 @@ async function sensor(id) {
       `<p class="muted">Say what is happening now and keep it that way for a few minutes. Teach every state more than once,
         at different times of day: one time is kept back to test on.</p>
       <div class="row">${s.classes.map((c) => `<button data-teach="${esc(c)}">It is ${esc(c)} now</button>`).join("")}</div>`}
+      <div class="row" style="margin-top:12px"><button onclick="location.hash='#/s/${id}/timeline'">Label past time on the timeline</button>
+        <span class="muted">${s.history && s.history.running ? `loading history: day ${s.history.done} of ${s.history.days}` :
+          s.first_sample ? "hints recorded since " + when(s.first_sample) : ""}</span></div>
       <div class="row" style="margin-top:12px"><span>Or: the last</span><input type="number" id="m-min" value="10" min="1" max="1440" style="width:80px">
         <span>minutes were</span><select id="m-cls">${s.classes.map((c) => `<option>${esc(c)}</option>`).join("")}</select>
         <button id="mark">Save</button></div>
@@ -179,6 +182,97 @@ async function question(s, qid) {
   $("#q-" + qid).querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => act(() => api(`sensors/${s.id}/questions/${qid}`, "POST", { answer: b.dataset.a }))));
 }
 
+// ---------------------------------------------------------------- timeline: label the past
+const PALETTE = ["#03a9f4", "#ff9800", "#8bc34a", "#e91e63", "#9c27b0", "#795548", "#009688", "#607d8b"];
+const QUIET = new Set(["off", "unavailable", "unknown", "not_home", "idle", "closed", "standby", "clear"]);
+const hue = (v) => [...String(v)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+const stateColor = (v) => (QUIET.has(v) ? "var(--line)" : `hsl(${hue(v)} 55% 48%)`);
+const isNum = (v) => v !== null && v !== "" && isFinite(+v);
+const SPANS = [[3600, "1 h"], [6 * 3600, "6 h"], [86400, "24 h"]];
+let tl = { span: 6 * 3600, end: null, sel: null };
+
+async function timeline(id) {
+  const now = Date.now() / 1000;
+  const end = tl.end || now, start = end - tl.span;
+  const [s, d] = await Promise.all([api("sensors/" + id), api(`sensors/${id}/timeline?start=${start}&end=${end}`)]);
+  const x = (t) => (Math.min(Math.max(t, start), end) - start) / tl.span * 100;
+  const until = d.until || start;
+  const segs = (seq) => seq.map(([t, v], i) => [t, i + 1 < seq.length ? seq[i + 1][0] : until, v]).filter(([a, b, v]) => v !== null && b > a);
+  const row = (name, inner, title = name) => `<div class="tl-row"><div class="tl-name" title="${esc(title)}">${esc(name)}</div><div class="tl-track">${inner}</div></div>`;
+  const band = (a, b, color, text, title) => `<div style="left:${x(a)}%;width:${Math.max(0.15, x(b) - x(a))}%;background:${color}" title="${esc(title)}">${esc(text)}</div>`;
+
+  const labels = d.labels.map((l) => band(l.start, l.end || now, PALETTE[s.classes.indexOf(l.cls) % PALETTE.length], l.cls,
+    `${l.cls} (${l.how}) ${when(l.start)} – ${l.end ? clock(l.end) : "now"}`)).join("");
+  const hints = Object.entries(d.hints).map(([e, seq]) => {
+    const vals = seq.map(([, v]) => v).filter((v) => v !== null && !QUIET.has(v));
+    if (vals.length && vals.filter(isNum).length >= 0.9 * vals.length) {
+      const nums = seq.filter(([, v]) => isNum(v)).map(([, v]) => +v);
+      const lo = Math.min(...nums), hi = Math.max(...nums), y = (v) => (18 - (v - lo) / (hi - lo || 1) * 16).toFixed(1);
+      let path = "", prev = false;
+      for (const [a, b, v] of segs(seq)) {
+        if (!isNum(v)) { prev = false; continue; }
+        path += `${prev ? "L" : "M"}${(x(a) * 10).toFixed(1)} ${y(+v)}H${(x(b) * 10).toFixed(1)}`;
+        prev = true;
+      }
+      return row(e, `<svg viewBox="0 0 1000 20" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`,
+        `${e}: ${lo} – ${hi}`);
+    }
+    return row(e, segs(seq).map(([a, b, v]) => band(a, b, stateColor(v), QUIET.has(v) ? "" : v, `${v} from ${when(a)}`)).join(""));
+  }).join("");
+  const ticks = [1, 2, 3, 4, 5].map((k) => `<span style="left:${k * 100 / 6}%">${clock(start + k * tl.span / 6)}</span>`).join("");
+  const h = s.history;
+
+  $("#main").innerHTML = `<div class="card">
+    <div class="row"><a href="#/s/${id}">← ${esc(s.name)}</a>
+      <span style="margin-left:auto"></span><button id="tl-prev" aria-label="Earlier">‹</button>
+      <span>${when(start)} – ${clock(end)}</span><button id="tl-next" aria-label="Later" ${tl.end ? "" : "disabled"}>›</button>
+      <select id="tl-span">${SPANS.map(([v, n]) => `<option value="${v}" ${v === tl.span ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <button id="tl-now" ${tl.end ? "" : "disabled"}>Now</button></div>
+    <p class="muted">Drag across the hints over a stretch of time you remember, then say what it was.
+      Label each state at a few different times.</p>
+    <div class="tl" id="tl">${row("Labels", labels)}${hints}<div class="tl-row tl-axis"><div class="tl-name"></div><div class="tl-track">${ticks}</div></div>
+      <div class="tl-sel" id="tl-sel" hidden></div></div>
+    <div class="row" id="tl-pick" style="margin-top:12px;min-height:36px"></div>
+    <p class="muted">${h && h.running ? `Loading history from Home Assistant: day ${h.done} of ${h.days}…` :
+      `${d.first ? "Hints recorded since " + when(d.first) + "." : "Nothing recorded yet."}
+      ${h && h.error ? `<span class="err">${esc(h.error)}</span>` : ""}
+      <button id="tl-load">Load the 10 days before that from Home Assistant</button>`}</p></div>`;
+
+  const go = (e) => { tl.end = e && e < now ? e : null; tl.sel = null; route(); };
+  $("#tl-prev").onclick = () => go(end - tl.span / 2);
+  $("#tl-next").onclick = () => go(end + tl.span / 2);
+  $("#tl-now").onclick = () => go(null);
+  $("#tl-span").onchange = (ev) => { tl.span = +ev.target.value; go(tl.end); };
+  if ($("#tl-load")) $("#tl-load").onclick = () => act(() => api(`sensors/${id}/history`, "POST", {}));
+
+  const box = $("#tl"), track = box.querySelector(".tl-track");
+  const at = (ev) => { const r = track.getBoundingClientRect(); return start + Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * tl.span; };
+  const show = () => {
+    const el = $("#tl-sel"), pick = $("#tl-pick");
+    if (!tl.sel) { el.hidden = true; pick.innerHTML = ""; return; }
+    const [a, b] = [Math.min(...tl.sel), Math.max(...tl.sel)], r = track.getBoundingClientRect(), o = box.getBoundingClientRect();
+    Object.assign(el.style, { left: r.left - o.left + x(a) / 100 * r.width + "px", width: Math.max(1, (x(b) - x(a)) / 100 * r.width) + "px" });
+    el.hidden = false;
+    pick.innerHTML = `<span>${when(a)} – ${clock(b)} (${dur(b - a)}) was</span>${s.classes.map((c) => `<button data-cls="${esc(c)}">${esc(c)}</button>`).join("")}
+      <button id="tl-clear">Clear</button>`;
+    pick.querySelectorAll("[data-cls]").forEach((btn) => (btn.onclick = () => act(() => { tl.sel = null; return api(`sensors/${id}/labels`, "POST", { start: a, end: b, cls: btn.dataset.cls }); })));
+    $("#tl-clear").onclick = () => { tl.sel = null; show(); };
+  };
+  box.onpointerdown = (ev) => {
+    if (ev.target.closest(".tl-name")) return;
+    box.setPointerCapture(ev.pointerId);
+    tl.sel = [at(ev), at(ev)];
+    box.onpointermove = (m) => { tl.sel[1] = at(m); show(); };
+  };
+  box.onpointerup = () => {
+    box.onpointermove = null;
+    if (tl.sel && Math.abs(tl.sel[1] - tl.sel[0]) < tl.span / 500) tl.sel = null;
+    show();
+  };
+  show();
+  return h && h.running;
+}
+
 // ---------------------------------------------------------------- routing
 function stop() { clearInterval(timer); timer = null; }
 // a refresh would reset what is being typed, chosen or opened
@@ -191,6 +285,11 @@ async function route() {
   try {
     if (h === "#/new") await form(null);
     else if ((m = h.match(/^#\/s\/(\d+)\/edit$/))) await form(+m[1]);
+    else if ((m = h.match(/^#\/s\/(\d+)\/timeline$/))) {
+      if (tl.id !== +m[1]) tl = { span: 6 * 3600, end: null, sel: null, id: +m[1] };
+      // refresh only while history loads, and never over a selection
+      if (await timeline(+m[1])) timer = setInterval(() => tl.sel || timeline(+m[1]).then((on) => on || stop()).catch(() => {}), 3000);
+    }
     else if ((m = h.match(/^#\/s\/(\d+)$/))) { await sensor(+m[1]); timer = setInterval(() => busy() || sensor(+m[1]).catch(() => {}), 3000); }
     else { await list(); timer = setInterval(() => list().catch(() => {}), 5000); }
   } catch (e) { $("#main").innerHTML = `<div class="card err">${esc(e.message)}</div>`; }

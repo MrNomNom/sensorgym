@@ -38,7 +38,7 @@ and open http://localhost:8099. The page has no login of its own here: keep the 
 |---|---|
 | `repository.yaml` | the Home Assistant app repository |
 | `sensorgym/config.yaml`, `build.yaml`, `Dockerfile` | the app |
-| `sensorgym/gym/` | the code: `main.py` sampling and publishing, `train.py` and `cnn.py` learning, `questions.py`, `store.py` (SQLite), `server.py` and `web/` the page |
+| `sensorgym/gym/` | the code: `main.py` sampling and publishing, `train.py` and `cnn.py` learning, `questions.py`, `history.py` (the recorder's past, the timeline), `store.py` (SQLite), `server.py` and `web/` the page |
 | `tests/` | `python -m pytest -q tests` |
 
 ## Develop

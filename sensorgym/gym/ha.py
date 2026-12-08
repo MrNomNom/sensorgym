@@ -4,6 +4,7 @@ where the smart sensors are published with MQTT discovery."""
 import datetime
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 AVAIL = "sensorgym/status"
@@ -14,10 +15,10 @@ class HA:
         self.url, self.token, self.timeout = (url or "").rstrip("/"), token or "", timeout
         self.error = None if self.url else "Home Assistant is not set up (HA_URL, HA_TOKEN)"
 
-    def _get(self, path):
+    def _get(self, path, timeout=None):
         req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + self.token})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
                 out = json.loads(r.read())
             self.error = None
             return out
@@ -31,6 +32,26 @@ class HA:
         """{entity_id: state object}, or None when Home Assistant cannot be reached."""
         v = self._get("/api/states") if self.url else None
         return None if v is None else {s["entity_id"]: s for s in v}
+
+    def history(self, entities, start, end):
+        """{entity: [(last_changed, state)]} from the recorder between start and end, oldest
+        first, each starting with the state it was in at start; None when it cannot be read."""
+        iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()
+        q = urllib.parse.urlencode({"filter_entity_id": ",".join(entities), "end_time": iso(end),
+                                    "significant_changes_only": "0"})
+        v = self._get(f"/api/history/period/{urllib.parse.quote(iso(start))}?{q}&minimal_response&no_attributes",
+                      timeout=120) if self.url else None
+        return None if v is None else changes(v)
+
+
+def changes(history):
+    """The recorder's answer as {entity: [(last_changed, state)]}: the first entry of each list
+    names the entity, the rest (minimal_response) only carry state and last_changed."""
+    out = {}
+    for seq in history:
+        if seq and seq[0].get("entity_id"):
+            out[seq[0]["entity_id"]] = [(t, x.get("state")) for x in seq if (t := last_changed(x)) is not None]
+    return out
 
 
 def last_changed(s):

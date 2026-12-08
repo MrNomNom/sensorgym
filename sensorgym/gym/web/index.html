@@ -41,6 +41,14 @@
   .pick label { display: flex; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
   .err { color: var(--bad); }
   .teach { border-color: var(--accent); }
+  .tl { position: relative; user-select: none; touch-action: none; cursor: crosshair; }
+  .tl-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+  .tl-name { width: 200px; flex: none; font-size: 13px; padding: 3px 8px 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+  .tl-track { position: relative; flex: 1; height: 26px; }
+  .tl-track > div { position: absolute; top: 3px; bottom: 3px; font-size: 11px; overflow: hidden; white-space: nowrap; color: #fff; padding-left: 2px; }
+  .tl-track svg { position: absolute; inset: 3px 0; width: 100%; height: 20px; }
+  .tl-axis .tl-track > span { position: absolute; font-size: 11px; color: var(--muted); transform: translateX(-50%); }
+  .tl-sel { position: absolute; top: 0; bottom: 0; background: rgba(3, 169, 244, .25); border: 1px solid var(--accent); pointer-events: none; }
   pre { white-space: pre-wrap; font-size: 13px; margin: 8px 0 0; }
 </style>
 </head>

@@ -101,6 +101,14 @@ class Store:
     def add_sample(self, sid, ts, values):
         self._x("INSERT INTO samples VALUES (?,?,?)", (sid, ts, json.dumps(values)))
 
+    def add_samples(self, sid, rows):
+        with self.lock, self.db:
+            self.db.executemany("INSERT INTO samples VALUES (?,?,?)", ((sid, t, json.dumps(v)) for t, v in rows))
+
+    def first_sample(self, sid):
+        with self.lock:
+            return self.db.execute("SELECT MIN(ts) FROM samples WHERE sensor=?", (sid,)).fetchone()[0]
+
     def samples(self, sid, t0=0, t1=1e12):
         """[(ts, {entity: [state, last_changed]})] in time order."""
         with self.lock:

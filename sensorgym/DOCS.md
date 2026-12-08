@@ -13,11 +13,14 @@ state looks like, and it shows up in Home Assistant as `sensor.<id>` with its co
 1. Open SensorGym from the sidebar and press **New smart sensor**.
 2. Give it a name, the states it can be (for example `empty, still, moving`) and its hints: motion sensors,
    power plugs, media players, doors, CO₂, anything that changes when the state does. It samples them every
-   2 s and looks at the last 120 s by default.
-3. **Teach:** press *It is … now* and keep it that way for a few minutes, then stop. Or say what the last few
+   2 s and looks at the last 120 s by default. When it is made, it loads the hints' last 10 days from
+   Home Assistant's recorder.
+3. **Label the past:** open *Label past time on the timeline*, drag across a stretch you remember (yesterday
+   evening, last night) and say what it was. Hints the recorder leaves out have no history.
+4. **Or teach now:** press *It is … now* and keep it that way for a few minutes, then stop. Or say what the last few
    minutes were. Teach every state at least twice, half an hour or more apart: one of those times is
    kept back to test on.
-4. Press **Train now**. A new model goes live only when it does at least as well as the one running.
+5. Press **Train now**. A new model goes live only when it does at least as well as the one running.
 
 ## What Home Assistant gets
 
