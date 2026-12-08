@@ -28,6 +28,17 @@ class HA:
             self.error = f"cannot reach Home Assistant: {e}"
         return None
 
+    def call(self, domain, service, data):
+        """Call a Home Assistant action; True when it was accepted."""
+        req = urllib.request.Request(f"{self.url}/api/services/{domain}/{service}", data=json.dumps(data).encode(),
+                                     method="POST", headers={"Authorization": "Bearer " + self.token,
+                                                             "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout):
+                return True
+        except (OSError, ValueError):
+            return False
+
     def states(self):
         """{entity_id: state object}, or None when Home Assistant cannot be reached."""
         v = self._get("/api/states") if self.url else None
@@ -93,7 +104,8 @@ def discovery(sensor):
     slug = sensor["slug"]
     return {"name": None, "unique_id": f"sensorgym_{slug}", "default_entity_id": f"sensor.{slug}",
             "state_topic": f"sensorgym/{slug}/state", "json_attributes_topic": f"sensorgym/{slug}/attributes",
-            "availability_topic": AVAIL, "device_class": "enum", "options": sensor["classes"],
+            "availability": [{"topic": AVAIL}, {"topic": f"sensorgym/{slug}/available"}],
+            "availability_mode": "all", "device_class": "enum", "options": sensor["classes"],
             "icon": "mdi:dumbbell",
             "device": {"identifiers": [f"sensorgym_{slug}"], "name": sensor["name"], "manufacturer": "SensorGym",
                        "model": "Smart sensor"},

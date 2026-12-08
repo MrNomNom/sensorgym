@@ -24,7 +24,7 @@ def sensor_view(app, s, full=False):
     today = Q.day_of(time.time())
     out = dict(s, live=app.live.get(sid), teaching=app.store.open_label(sid), checked_accuracy=acc,
                checked_answers=n, model=dep and {k: dep[k] for k in ("kind", "version", "metrics")},
-               history=app.loads.get(sid), first_sample=app.store.first_sample(sid),
+               history=app.loads.get(sid), retrain=app.stale.get(sid), first_sample=app.store.first_sample(sid),
                open_questions=[Q.view(q, today) for q in app.store.questions(sid, today) if not q["answer"]])
     if full:
         out.update(labels=app.store.labels(sid)[:200], models=app.store.models(sid)[:20], job=app.jobs.get(sid),
@@ -71,7 +71,8 @@ def make_handler(app):
         def api(self, method, path):
             st = app.store
             if path == "/api/status":
-                return {"ha_error": app.ha.error, "mqtt": None if not app.mqtt else app.mqtt.connected}
+                return {"ha_error": app.ha.error, "mqtt": None if not app.mqtt else app.mqtt.connected,
+                        "demo": bool(app.s.get("demo")), "history_days": app.s["history_days"]}
             if path == "/api/entities" and method == "GET":
                 states = app.ha.states() or {}
                 if not states and app.ha.error:
@@ -84,7 +85,7 @@ def make_handler(app):
                 if method == "POST":
                     sid = st.save_sensor(self._body())
                     app.announce(st.sensor(sid))
-                    if app.ha.url:
+                    if app.ha.url or app.s.get("demo"):
                         app.start_history(sid)
                     return {"id": sid}
             m = re.match(r"^/api/sensors/(\d+)(/[a-z]+)?(?:/(\d+))?$", path)
@@ -103,9 +104,7 @@ def make_handler(app):
                     app.announce(new)
                     return {"ok": True}
                 if method == "DELETE":
-                    st.delete_sensor(sid)
-                    app.live.pop(sid, None)
-                    app.forget(s["slug"])
+                    app.delete(s)
                     return {"ok": True}
             if sub == "/teach" and method == "POST":
                 cls, now = self._body().get("cls"), time.time()
@@ -125,7 +124,8 @@ def make_handler(app):
                     st.delete_label(sid, item)
                     return {"ok": True}
             if sub == "/history" and method == "POST":
-                app.start_history(sid, max(1, min(30, int(self._body().get("days", H.DAYS)))))
+                days = self._body().get("days")
+                app.start_history(sid, days and max(1, min(30, int(days))))
                 return {"ok": True}
             if sub == "/timeline" and method == "GET":
                 end = float(self.query.get("end", [time.time()])[0])

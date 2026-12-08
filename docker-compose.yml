@@ -2,7 +2,7 @@
 # Put HA_TOKEN (a long-lived access token) and MQTT_PASSWORD in .env next to this file, never here.
 services:
   sensorgym:
-    build: sensorgym
+    image: ghcr.io/mrnomnom/sensorgym:latest   # or build: sensorgym, to run your own changes
     restart: unless-stopped
     ports:
       - "8099:8099"

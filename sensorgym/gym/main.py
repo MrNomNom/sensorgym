@@ -3,10 +3,12 @@
   python3 -m gym          # as a Home Assistant app, or standalone with the settings below
 
 Inside Home Assistant (SUPERVISOR_TOKEN set) it reads states through the Supervisor,
-publishes to the MQTT broker the Supervisor names, keeps its data in /data and serves
-its page through ingress. Standalone it takes HA_URL and HA_TOKEN (a long-lived access
-token), MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASSWORD, DATA_DIR and PORT from the
-environment. Without MQTT it still records, learns and shows its answers on its page.
+publishes to the MQTT broker the Supervisor names, keeps its data in /data, reads its
+options from /data/options.json and serves its page through ingress. Standalone it takes
+HA_URL and HA_TOKEN (a long-lived access token), MQTT_HOST, MQTT_PORT, MQTT_USER,
+MQTT_PASSWORD, DATA_DIR and PORT from the environment, and the options as HISTORY_DAYS,
+KEEP_DAYS, NOTIFY_QUESTIONS and LOG_LEVEL. Without MQTT it still records, learns and shows
+its answers on its page. DEMO=1 (or --demo) plays a made-up room instead of Home Assistant.
 
 Every second it samples the hints of each smart sensor that is due, runs its model on
 the latest window, publishes the answer, closes teach sessions that ran too long and,
@@ -16,6 +18,7 @@ every few minutes, asks the day's questions.
 import json
 import logging
 import os
+import sys
 import threading
 import time
 import traceback
@@ -26,7 +29,7 @@ from . import history as H
 from . import questions as Q
 from . import train as T
 from .ha import HA, Mqtt, config_topic, discovery, last_changed
-from .store import Store
+from .store import KEEP_DAYS, Store
 
 log = logging.getLogger("sensorgym")
 MAX_TEACH_S = 30 * 60
@@ -34,11 +37,33 @@ PUBLISH_EVERY_S = 60
 SCAN_EVERY_S = 300
 
 
+LOG_LEVELS = ("debug", "info", "warning", "error")
+
+
+def options(get):
+    """The user's options, from options.json or the environment, kept inside their ranges."""
+    num = lambda k, d, lo, hi: max(lo, min(hi, int(float(get(k) or d))))
+    level = str(get("log_level") or "info").lower()
+    return {"history_days": num("history_days", H.DAYS, 1, 30), "keep_days": num("keep_days", KEEP_DAYS, 7, 60),
+            "notify_questions": str(get("notify_questions") if get("notify_questions") is not None else True).lower()
+            in ("true", "1", "yes", "on"),
+            "log_level": level if level in LOG_LEVELS else "info"}
+
+
 def settings():
     token = os.environ.get("SUPERVISOR_TOKEN")
+    if os.environ.get("DEMO") or "--demo" in sys.argv:
+        return {"ha_url": None, "ha_token": None, "data": os.environ.get("DATA_DIR", "demo-data"),
+                "port": int(os.environ.get("PORT", "8099")), "ingress": False, "mqtt": None, "demo": True,
+                **options(lambda k: os.environ.get(k.upper()))}
     if token:
+        try:
+            with open("/data/options.json") as f:
+                opts = json.load(f)
+        except (OSError, ValueError):
+            opts = {}
         s = {"ha_url": "http://supervisor/core", "ha_token": token, "data": "/data", "port": 8099, "ingress": True,
-             "mqtt": None}
+             "mqtt": None, **options(opts.get)}
         try:
             req = urllib.request.Request("http://supervisor/services/mqtt", headers={"Authorization": "Bearer " + token})
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -50,7 +75,7 @@ def settings():
         return s
     e = os.environ.get
     return {"ha_url": e("HA_URL"), "ha_token": e("HA_TOKEN"), "data": e("DATA_DIR", "data"),
-            "port": int(e("PORT", "8099")), "ingress": False,
+            "port": int(e("PORT", "8099")), "ingress": False, **options(lambda k: e(k.upper())),
             "mqtt": {"host": e("MQTT_HOST"), "port": int(e("MQTT_PORT", "1883")), "user": e("MQTT_USER"),
                      "password": e("MQTT_PASSWORD")} if e("MQTT_HOST") else None}
 
@@ -58,26 +83,38 @@ def settings():
 class App:
     def __init__(self, s):
         os.makedirs(s["data"], exist_ok=True)
+        s = {**options(lambda k: None), **s}
         self.s = s
         self.store = Store(os.path.join(s["data"], "sensorgym.db"))
         self.models_dir = os.path.join(s["data"], "models")
-        self.ha = HA(s["ha_url"], s["ha_token"])
+        if s.get("demo"):
+            from .demo import FakeHA, example
+            self.ha = FakeHA()
+        else:
+            self.ha = HA(s["ha_url"], s["ha_token"])
         self.live = {}          # sensor id -> {cls, conf, probs, ts, published}
         self.jobs = {}          # sensor id -> {running, log, error, metrics}
         self.loads = {}         # sensor id -> {running, done, days, samples, error}: history being loaded
         self.models = {}        # sensor id -> (path, Model)
         self.due = {}
         self.entities = {}
+        self.stale = {}         # sensor id -> why its model no longer fits its settings
+        self.available = {}     # sensor id -> last availability published
+        self.asking = None      # open questions the notification last said
         self.mqtt = Mqtt(**s["mqtt"], on_connect=self.announce_all) if s["mqtt"] else None
         for sensor in self.store.sensors():   # a teach session cut short by a restart ends here
             lab = self.store.open_label(sensor["id"])
             if lab:
                 self.store.close_label(lab["id"], max(lab["start"] + 1, time.time()))
+        if s.get("demo") and not self.store.sensors():
+            self.start_history(self.store.save_sensor(example()))
 
     # ------------------------------------------------------------ MQTT
     def announce(self, sensor):
         if self.mqtt:
             self.mqtt.publish(config_topic(sensor["slug"]), discovery(sensor), retain=True)
+            self.available.pop(sensor["id"], None)
+            self.set_available(sensor, sensor["id"] in self.live)
             self.publish(sensor, force=True)
 
     def announce_all(self):
@@ -87,6 +124,29 @@ class App:
     def forget(self, slug):
         if self.mqtt:
             self.mqtt.publish(config_topic(slug), "", retain=True)
+            self.mqtt.publish(f"sensorgym/{slug}/available", "", retain=True)
+
+    def set_available(self, sensor, on):
+        """A sensor is available while it has a model that fits it and a full, fresh window of hints."""
+        if self.mqtt and self.available.get(sensor["id"]) != on:
+            self.mqtt.publish(f"sensorgym/{sensor['slug']}/available", "online" if on else "offline", retain=True)
+            self.available[sensor["id"]] = on
+
+    def notify(self):
+        """One Home Assistant notification while any sensor has a question open, gone when none has."""
+        today = Q.day_of(time.time())
+        n = sum(1 for s in self.store.sensors() for q in self.store.questions(s["id"], today) if not q["answer"])
+        n = n if self.s["notify_questions"] else 0
+        if n == self.asking:
+            return
+        ok = self.ha.call("persistent_notification", "create", {
+            "notification_id": "sensorgym_questions", "title": "SensorGym",
+            "message": f"SensorGym has {n} question{'s' if n > 1 else ''} for you: what was happening at a "
+                       "moment today? Open SensorGym from the sidebar to answer. Answers teach your smart "
+                       "sensors and check how accurate they really are."}) if n else \
+            self.ha.call("persistent_notification", "dismiss", {"notification_id": "sensorgym_questions"})
+        if ok:
+            self.asking = n
 
     def attributes(self, sensor):
         sid = sensor["id"]
@@ -99,7 +159,7 @@ class App:
                 "accuracy": dep["metrics"]["candidate"]["accuracy"] if dep else None,
                 "checked_accuracy": acc, "checked_answers": n,
                 "model": f"{dep['kind']} {dep['version']}" if dep else None,
-                "teaching": lab["cls"] if lab else None,
+                "teaching": lab["cls"] if lab else None, "retrain": self.stale.get(sid),
                 "open_questions": sum(1 for q in self.store.questions(sid, today) if not q["answer"])}
 
     def publish(self, sensor, force=False):
@@ -128,13 +188,17 @@ class App:
         return self.models[sid][1]
 
     def infer(self, sensor, now):
-        model = self.model(sensor["id"])
-        if not model:
-            return
-        samples = self.store.last_samples(sensor["id"], model.steps)
-        if len(samples) < model.steps or now - samples[-1][0] > 2 * sensor["interval"] \
+        model, sid = self.model(sensor["id"]), sensor["id"]
+        self.stale.pop(sid, None)
+        if model and (model.enc.hints != sensor["hints"] or model.steps != F.steps_of(sensor)
+                      or model.classes != sensor["classes"]):
+            self.stale[sid] = "its hints, states or timing changed after the last training: train again"
+            model = None
+        samples = self.store.last_samples(sid, model.steps) if model else []
+        if not model or len(samples) < model.steps or now - samples[-1][0] > 2 * sensor["interval"] \
                 or not F.whole(samples, len(samples) - 1, model.steps, sensor["window"]):
-            self.live.pop(sensor["id"], None)
+            self.live.pop(sid, None)
+            self.set_available(sensor, False)
             return
         p = model.proba(samples, [len(samples) - 1])[0]
         k = int(p.argmax())
@@ -142,6 +206,7 @@ class App:
         live.update(cls=model.classes[k], conf=round(float(p[k]), 3), ts=now,
                     probs={c: round(float(v), 3) for c, v in zip(model.classes, p)})
         self.store.add_prediction(sensor["id"], now, live["cls"], live["conf"])
+        self.set_available(sensor, True)
         self.publish(sensor)
 
     def tick(self, now):
@@ -175,15 +240,28 @@ class App:
                     for s in self.store.sensors():
                         if Q.scan(self.store, s, now):
                             self.publish(s, force=True)
+                    self.notify()
                 if now - last_prune >= 3600:
                     last_prune = now
-                    self.store.prune(now)
+                    self.store.prune(now, self.s["keep_days"])
             except Exception:
                 log.error(traceback.format_exc())
             time.sleep(max(0.05, 1 - (time.time() - now)))
 
+    def delete(self, sensor):
+        for m in self.store.models(sensor["id"]):
+            try:
+                os.remove(m["path"])
+            except OSError:
+                pass
+        self.store.delete_sensor(sensor["id"])
+        for d in (self.live, self.models, self.stale, self.available, self.due):
+            d.pop(sensor["id"], None)
+        self.forget(sensor["slug"])
+
     # ------------------------------------------------------------ history
-    def start_history(self, sid, days=H.DAYS):
+    def start_history(self, sid, days=None):
+        days = days or self.s["history_days"]
         job = self.loads.get(sid)
         if job and job["running"]:
             raise ValueError("already loading history")
@@ -214,9 +292,13 @@ class App:
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    s = settings()
+    logging.basicConfig(level=s["log_level"].upper(), format="%(asctime)s %(levelname)s %(message)s")
     from .server import serve
-    app = App(settings())
+    app = App(s)
+    log.info("SensorGym %s: %s, MQTT %s", os.environ.get("BUILD_VERSION", "dev"),
+             "demo room" if s.get("demo") else s["ha_url"] or "no Home Assistant",
+             "at " + s["mqtt"]["host"] if s["mqtt"] else "not set up")
     threading.Thread(target=app.run, daemon=True).start()
     serve(app)
 

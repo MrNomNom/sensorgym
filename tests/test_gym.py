@@ -254,3 +254,110 @@ def test_timeline_changes_and_holes(store):
     d = H.timeline(store, s, DAY, DAY + 30)
     assert d["hints"]["binary_sensor.motion"] == [[DAY, "off"], [DAY + 4, "on"], [DAY + 8, None], [DAY + 20, "off"]]
     assert d["hints"]["sensor.power"] == [[DAY, None]] and d["until"] == DAY + 22
+
+
+class Calls:
+    """Stands in for MQTT and Home Assistant's actions: records what was sent."""
+    connected, url, error = True, "fake", None
+
+    def __init__(self):
+        self.sent = []
+
+    def publish(self, topic, payload, retain=False):
+        self.sent.append((topic, payload))
+
+    def call(self, domain, service, data):
+        self.sent.append((f"{domain}.{service}", data))
+        return True
+
+
+class Fixed:
+    """A model core that always says 'occupied'."""
+    def predict(self, X):
+        return np.full(len(X), 0.9)
+
+
+def app_with(tmp_path, **kw):
+    from gym.main import App
+    app = App({"ha_url": None, "ha_token": None, "data": str(tmp_path), "port": 0, "ingress": False, "mqtt": None, **kw})
+    app.mqtt = app.ha = Calls()
+    return app
+
+
+def test_options_are_kept_in_range():
+    from gym.main import options
+    o = options({"history_days": 90, "keep_days": "3", "notify_questions": False, "log_level": "LOUD"}.get)
+    assert o == {"history_days": 30, "keep_days": 7, "notify_questions": False, "log_level": "info"}
+    assert options(lambda k: None)["notify_questions"] is True
+    assert options({"notify_questions": "false"}.get)["notify_questions"] is False
+
+
+def test_unavailable_until_it_fits_and_after_settings_change(tmp_path):
+    app = app_with(tmp_path)
+    s = make_sensor(app.store, interval=2, window=8)
+    teach(app.store, s, [(DAY, "occupied")])
+    now = app.store.last_samples(s["id"], 1)[0][0]
+    app.infer(s, now)
+    assert ("sensorgym/smart_occupancy/available", "offline") in app.mqtt.sent and s["id"] not in app.live
+    enc = F.Encoder(HINTS, app.store.samples(s["id"]))
+    app.store.add_model(s["id"], "v1", "m.pkl", "trees", {"candidate": {"accuracy": 0.9}}, True)
+    app.models[s["id"]] = ("m.pkl", T.Model("trees", s["classes"], enc, F.steps_of(s), Fixed()))
+    app.infer(s, now)
+    assert app.live[s["id"]]["cls"] == "occupied" and app.mqtt.sent[-3][1] == "online"
+    app.store.save_sensor(dict(s, hints=HINTS[:2]), s["id"])
+    app.infer(app.store.sensor(s["id"]), now)
+    assert s["id"] not in app.live and "train again" in app.stale[s["id"]]
+    assert app.mqtt.sent[-1] == ("sensorgym/smart_occupancy/available", "offline")
+
+
+def test_questions_notification_comes_and_goes(tmp_path, monkeypatch):
+    app = app_with(tmp_path)
+    s = make_sensor(app.store)
+    app.notify()
+    assert app.ha.sent[-1][0] == "persistent_notification.dismiss" and app.asking == 0
+    today = Q.day_of(time.time())
+    qid = app.store.add_question(s["id"], time.time() - 600, "random", True, today, None)
+    n = len(app.ha.sent)
+    app.notify()
+    app.notify()                                  # nothing new: nothing sent again
+    assert len(app.ha.sent) == n + 1 and "1 question for you" in app.ha.sent[-1][1]["message"]
+    app.store.answer(s["id"], qid, Q.CANT_TELL)
+    app.notify()
+    assert app.ha.sent[-1][0] == "persistent_notification.dismiss"
+    app.s["notify_questions"] = False             # switched off: a new question raises nothing
+    app.store.add_question(s["id"], time.time() - 300, "unsure", False, today, None)
+    n = len(app.ha.sent)
+    app.notify()
+    assert len(app.ha.sent) == n and app.asking == 0
+
+
+def test_delete_removes_model_files(tmp_path):
+    app = app_with(tmp_path)
+    s = make_sensor(app.store)
+    path = tmp_path / "m.pkl"
+    path.write_bytes(b"x")
+    app.store.add_model(s["id"], "v1", str(path), "trees", {}, True)
+    app.delete(s)
+    assert not path.exists() and app.store.sensor(s["id"]) is None
+    assert ("homeassistant/sensor/sensorgym_smart_occupancy/config", "") in app.mqtt.sent
+
+
+def test_demo_room(tmp_path):
+    from gym import demo
+    from gym.ha import last_changed
+    ha, now = demo.FakeHA(), time.time()
+    states = ha.states()
+    assert set(states) == set(demo.ENTITIES)
+    for e, st in states.items():                 # the live states continue the recorder's story
+        hist = ha.history([e], now - 7200, now)[e]
+        assert hist[-1][1] == st["state"] and last_changed(st) <= now
+    from gym.main import App
+    app = App({"ha_url": None, "ha_token": None, "data": str(tmp_path), "port": 0, "ingress": False, "mqtt": None,
+               "demo": True, "history_days": 1})
+    s = app.store.sensors()[0]
+    assert s["slug"] == "living_room_occupancy"
+    for _ in range(100):
+        if not app.loads[s["id"]]["running"]:
+            break
+        time.sleep(0.1)
+    assert app.loads[s["id"]]["error"] is None and app.loads[s["id"]]["samples"] > 17000

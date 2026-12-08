@@ -24,7 +24,7 @@ async function act(fn) {
 async function status() {
   try {
     const s = await api("status");
-    $("#status").textContent = [s.ha_error || "Home Assistant connected",
+    $("#status").textContent = s.demo ? "Demo: a made-up living room, not your Home Assistant" : [s.ha_error || "Home Assistant connected",
       s.mqtt === null ? "MQTT not set up" : s.mqtt ? "MQTT connected" : "MQTT not connected"].join(" · ");
   } catch (e) { $("#status").textContent = e.message; }
 }
@@ -101,6 +101,10 @@ function metrics(m) {
   </table><p class="muted">On ${c.n} windows of held-out time it never learned from. Trees ${pct(m.trees.accuracy)}${m.cnn ? ", CNN " + pct(m.cnn.accuracy) : ""}${m.current ? ", the model running before " + pct(m.current.accuracy) : ""}.</p>`;
 }
 
+const labelTable = (labels) => `<table><tr><th>From</th><th>For</th><th>State</th><th>How</th><th></th></tr>
+  ${labels.map((l) => `<tr><td>${when(l.start)}</td><td>${l.end ? dur(l.end - l.start) : "teaching"}</td><td>${esc(l.cls)}</td>
+    <td>${esc(l.how)}${l.sealed ? ", sealed" : ""}</td><td><button class="danger" data-del-label="${l.id}" aria-label="Delete label">✕</button></td></tr>`).join("")}</table>`;
+
 async function sensor(id) {
   const s = await api("sensors/" + id);
   const live = s.live, job = s.job, teach = s.teaching;
@@ -110,7 +114,8 @@ async function sensor(id) {
         <span style="margin-left:auto"></span><button onclick="location.hash='#/s/${id}/edit'">Edit</button>
         <button class="danger" id="del">Delete</button></div>
       <div class="big" style="margin-top:12px">${esc(live ? live.cls : "—")}</div>
-      <div class="muted">${live ? "confidence " + pct(live.conf) : s.model ? "waiting for a full window of hints" : "not trained yet: teach it, then train"}</div>
+      <div class="muted ${s.retrain ? "err" : ""}">${live ? "confidence " + pct(live.conf) : s.retrain ? esc(s.retrain) :
+        s.model ? "waiting for a full window of hints" : "not trained yet: label some time, then train"}</div>
       ${live ? s.classes.map((c) => `<div class="row" style="margin-top:4px"><span style="width:120px">${esc(c)}</span>
         <div class="bar" style="flex:1"><div style="width:${(live.probs[c] || 0) * 100}%"></div></div><span style="width:48px">${pct(live.probs[c])}</span></div>`).join("") : ""}
     </div>
@@ -145,10 +150,9 @@ async function sensor(id) {
           <td>${m.metrics.sealed ? pct(m.metrics.sealed.accuracy) : "—"}</td><td>${m.deployed ? "running" : m.metrics.beats_current ? "" : "did worse"}</td></tr>`).join("")}</table></details>` : ""}
     </div>
 
-    <div class="card"><h2>Labels</h2>${s.labels.length ? `<table><tr><th>From</th><th>For</th><th>State</th><th>How</th><th></th></tr>
-      ${s.labels.map((l) => `<tr><td>${when(l.start)}</td><td>${l.end ? dur(l.end - l.start) : "teaching"}</td><td>${esc(l.cls)}</td>
-        <td>${esc(l.how)}${l.sealed ? ", sealed" : ""}</td><td><button class="danger" data-del-label="${l.id}" aria-label="Delete label">✕</button></td></tr>`).join("")}</table>`
-      : `<p class="muted">Nothing taught yet.</p>`}
+    <div class="card"><h2>Labels</h2>${s.labels.length ? labelTable(s.labels.slice(0, 8)) + (s.labels.length > 8 ?
+      `<details><summary>${s.labels.length - 8} older label(s)</summary>${labelTable(s.labels.slice(8))}</details>` : "")
+      : `<p class="muted">Nothing labelled yet.</p>`}
       ${s.answered.length ? `<details><summary>Answered questions</summary><table><tr><th>When</th><th>Answer</th><th>Sensor said</th></tr>
         ${s.answered.map((q) => `<tr><td>${when(q.at)}</td><td>${esc(q.answer === CANT ? "can't tell" : q.answer)}</td><td>${q.guess === undefined ? "shown tomorrow" : esc(q.guess || "—")}${q.sealed ? " (sealed)" : ""}</td></tr>`).join("")}</table></details>` : ""}
     </div>
@@ -199,10 +203,10 @@ async function timeline(id) {
   const until = d.until || start;
   const segs = (seq) => seq.map(([t, v], i) => [t, i + 1 < seq.length ? seq[i + 1][0] : until, v]).filter(([a, b, v]) => v !== null && b > a);
   const row = (name, inner, title = name) => `<div class="tl-row"><div class="tl-name" title="${esc(title)}">${esc(name)}</div><div class="tl-track">${inner}</div></div>`;
-  const band = (a, b, color, text, title) => `<div style="left:${x(a)}%;width:${Math.max(0.15, x(b) - x(a))}%;background:${color}" title="${esc(title)}">${esc(text)}</div>`;
+  const band = (a, b, color, text, title, attr = "") => `<div style="left:${x(a)}%;width:${Math.max(0.15, x(b) - x(a))}%;background:${color}" title="${esc(title)}" ${attr}>${esc(text)}</div>`;
 
   const labels = d.labels.map((l) => band(l.start, l.end || now, PALETTE[s.classes.indexOf(l.cls) % PALETTE.length], l.cls,
-    `${l.cls} (${l.how}) ${when(l.start)} – ${l.end ? clock(l.end) : "now"}`)).join("");
+    `${l.cls} (${l.how}) ${when(l.start)} – ${l.end ? clock(l.end) : "now"}. Click to delete it.`, `data-label="${l.id}"`)).join("");
   const hints = Object.entries(d.hints).map(([e, seq]) => {
     const vals = seq.map(([, v]) => v).filter((v) => v !== null && !QUIET.has(v));
     if (vals.length && vals.filter(isNum).length >= 0.9 * vals.length) {
@@ -225,7 +229,7 @@ async function timeline(id) {
   $("#main").innerHTML = `<div class="card">
     <div class="row"><a href="#/s/${id}">← ${esc(s.name)}</a>
       <span style="margin-left:auto"></span><button id="tl-prev" aria-label="Earlier">‹</button>
-      <span>${when(start)} – ${clock(end)}</span><button id="tl-next" aria-label="Later" ${tl.end ? "" : "disabled"}>›</button>
+      <span>${when(start)} – ${tl.span >= 86400 ? when(end) : clock(end)}</span><button id="tl-next" aria-label="Later" ${tl.end ? "" : "disabled"}>›</button>
       <select id="tl-span">${SPANS.map(([v, n]) => `<option value="${v}" ${v === tl.span ? "selected" : ""}>${n}</option>`).join("")}</select>
       <button id="tl-now" ${tl.end ? "" : "disabled"}>Now</button></div>
     <p class="muted">Drag across the hints over a stretch of time you remember, then say what it was.
@@ -236,7 +240,7 @@ async function timeline(id) {
     <p class="muted">${h && h.running ? `Loading history from Home Assistant: day ${h.done} of ${h.days}…` :
       `${d.first ? "Hints recorded since " + when(d.first) + "." : "Nothing recorded yet."}
       ${h && h.error ? `<span class="err">${esc(h.error)}</span>` : ""}
-      <button id="tl-load">Load the 10 days before that from Home Assistant</button>`}</p></div>`;
+      <button id="tl-load">Load more history from Home Assistant</button>`}</p></div>`;
 
   const go = (e) => { tl.end = e && e < now ? e : null; tl.sel = null; route(); };
   $("#tl-prev").onclick = () => go(end - tl.span / 2);
@@ -260,6 +264,11 @@ async function timeline(id) {
   };
   box.onpointerdown = (ev) => {
     if (ev.target.closest(".tl-name")) return;
+    const lab = ev.target.closest("[data-label]");
+    if (lab) {
+      if (confirm("Delete this label?")) act(() => api(`sensors/${id}/labels/${lab.dataset.label}`, "DELETE"));
+      return;
+    }
     box.setPointerCapture(ev.pointerId);
     tl.sel = [at(ev), at(ev)];
     box.onpointermove = (m) => { tl.sel[1] = at(m); show(); };

@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-KEEP_DAYS = 30          # unlabelled samples older than this are dropped
+KEEP_DAYS = 14          # unlabelled samples older than this are dropped (at 2 s, a day is ~15 MB a sensor)
 PREDICTIONS_DAYS = 3
 
 SCHEMA = """
@@ -38,6 +38,10 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         with self.lock:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            if self.db.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+                self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")   # so pruning gives the space back
+                self.db.execute("VACUUM")                            # once: it only takes effect after a vacuum
             self.db.executescript(SCHEMA)
 
     def _q(self, sql, args=()):
@@ -122,12 +126,14 @@ class Store:
                                    (sid, n)).fetchall()
         return [(r[0], json.loads(r[1])) for r in reversed(rows)]
 
-    def prune(self, now=None):
+    def prune(self, now=None, keep_days=KEEP_DAYS):
         now = now or time.time()
         self._x("DELETE FROM samples WHERE ts<? AND NOT EXISTS (SELECT 1 FROM labels l JOIN sensors s ON s.id=l.sensor"
                 " WHERE l.sensor=samples.sensor AND samples.ts BETWEEN l.start - s.window AND COALESCE(l.end, 1e12))",
-                (now - KEEP_DAYS * 86400,))
+                (now - keep_days * 86400,))
         self._x("DELETE FROM predictions WHERE ts<?", (now - PREDICTIONS_DAYS * 86400,))
+        with self.lock:
+            self.db.execute("PRAGMA incremental_vacuum")
 
     # ------------------------------------------------------------ labels
     def labels(self, sid):

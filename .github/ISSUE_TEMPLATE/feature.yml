@@ -1,0 +1,15 @@
+name: Idea
+description: Something SensorGym could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: case
+    attributes:
+      label: What you are trying to do
+      description: The smart sensor, its states and hints, and where SensorGym gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help

@@ -1,0 +1,19 @@
+configuration:
+  history_days:
+    name: History to load
+    description: >-
+      Days of the hints' history a new smart sensor loads from the recorder, to label on its timeline.
+      The recorder keeps 10 days unless purge_keep_days says otherwise.
+  keep_days:
+    name: Keep unlabelled samples
+    description: >-
+      Days to keep samples nobody has labelled. Labelled time is kept for good. At one sample every
+      2 seconds a day takes about 15 MB a sensor, and it is part of Home Assistant's backups.
+  notify_questions:
+    name: Notify about questions
+    description: >-
+      Show a Home Assistant notification while a smart sensor has a question for you. Answers teach it
+      and measure how accurate it really is.
+  log_level:
+    name: Log level
+    description: How much SensorGym writes to its log.
