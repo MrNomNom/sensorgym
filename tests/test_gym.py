@@ -162,6 +162,12 @@ def test_auto_tries_every_learner_and_a_net_needs_enough_windows(store, tmp_path
     m = T.train(store, s, str(tmp_path), log=lambda x: None)
     assert m["learner"] == "auto" and list(m["scores"]) == ["linear", "trees", "cnn", "gru"]
     assert m["kind"] in m["scores"]
+    models = store.models(s["id"])
+    assert sorted(x["kind"] for x in models) == sorted(m["scores"]) and models[0]["kind"] == m["kind"]
+    assert [x["kind"] for x in models if x["deployed"]] == [m["kind"]]
+    other = next(x for x in models if not x["deployed"])
+    assert store.deploy(s["id"], other["id"]) and store.deployed(s["id"])["id"] == other["id"]
+    assert not store.deploy(s["id"] + 1, other["id"])
     assert T.usable(dict(s, learner="auto"), 20, 50, lambda x: None) == ["linear", "trees"]
     with pytest.raises(T.TrainError, match="CNN cannot train"):
         T.usable(dict(s, learner="cnn"), 20, 50, lambda x: None)

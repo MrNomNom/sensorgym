@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.3-alpha
+
+- Every training keeps each model it made. *Run this* under *Models* switches a sensor to any of them.
+
 ## 0.0.2-alpha
 
 - Several kinds of model: Linear, Trees, CNN and Sequence (GRU). Each sensor picks one under *Model*, or *Auto*

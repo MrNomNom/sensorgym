@@ -95,6 +95,10 @@ The networks need at least 200 windows of labels to learn from, and the CNN a lo
 *Auto* skips the GRU when the look back is over 300 samples, since it trains slowly; pick it to use it anyway.
 Trying every model takes longer, on a Raspberry Pi especially: pick one once you know what suits a sensor.
 
+Every training keeps each model it made. Under *Models* on the sensor's page, **Run this** switches the sensor to
+any of them, for example a CNN that scored a point lower but reacts better in your room. ★ marks the one training
+picked. The next training compares itself with whichever one is running.
+
 Train again whenever you add labels. If you change a sensor's hints, states or timing, it stops answering until you
 train again, since the old model no longer fits.
 

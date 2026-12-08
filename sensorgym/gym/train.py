@@ -240,17 +240,14 @@ def train(store, sensor, models_dir, log=print):
 
     m = {"classes": classes, "counts": dict(counts), "train_windows": len(tr), "test_windows": len(te),
          "learner": sensor.get("learner", "auto"), "scores": {}}
-    best = None
+    best, trained = None, []
     for kind in usable(sensor, steps, len(tr), log):
         model = Model(kind, classes, enc, steps, fit(kind, Xtr, ytr, wtr, len(classes)))
+        trained.append(model)
         m["scores"][kind] = score(model.proba_x(Xte), yte, classes)
         log(f"{LEARNERS[kind]}: {m['scores'][kind]['accuracy']:.1%} on held-out time")
         if best is None or m["scores"][kind]["accuracy"] >= m["scores"][best.kind]["accuracy"] + MARGIN:
             best = model
-    m["kind"] = best.kind
-    m["candidate"] = m["scores"][best.kind]
-    m["sealed"] = score(proba_items(best, runs, sealed), Y(sealed), classes) if sealed else None
-
     m["current"] = None
     cur = store.deployed(sensor["id"])
     if cur:
@@ -260,14 +257,21 @@ def train(store, sensor, models_dir, log=print):
                 m["current"] = dict(score(proba_items(old, runs, te), yte, classes), version=cur["version"])
         except Exception as e:  # an unreadable old model just loses the comparison
             log(f"the running model could not be scored: {e}")
-    m["beats_current"] = m["current"] is None or m["candidate"]["accuracy"] >= m["current"]["accuracy"]
 
+    # Every model trained is kept, so a person can run another one; the best goes live by itself only when it
+    # is at least as good as the running one. Saved best last, so it heads the list.
     version = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     os.makedirs(models_dir, exist_ok=True)
-    path = os.path.join(models_dir, f"{sensor['slug']}-{version}.pkl")
-    with open(path, "wb") as f:
-        pickle.dump(best, f)
-    store.add_model(sensor["id"], version, path, best.kind, m, m["beats_current"])
+    for model in sorted(trained, key=lambda x: x is best):
+        mk = dict(m, kind=model.kind, candidate=m["scores"][model.kind], best=model is best,
+                  sealed=score(proba_items(model, runs, sealed), Y(sealed), classes) if sealed else None)
+        mk["beats_current"] = m["current"] is None or mk["candidate"]["accuracy"] >= m["current"]["accuracy"]
+        path = os.path.join(models_dir, f"{sensor['slug']}-{version}-{model.kind}.pkl")
+        with open(path, "wb") as f:
+            pickle.dump(model, f)
+        store.add_model(sensor["id"], version, path, model.kind, mk, model is best and mk["beats_current"])
+        if model is best:
+            m = mk
     log(("now running: " if m["beats_current"] else "kept the running model, this one did worse: ")
-        + f"{best.kind} {version}")
+        + f"{LEARNERS[best.kind]} {version}" + (": run another from the list of models" if len(trained) > 1 else ""))
     return m

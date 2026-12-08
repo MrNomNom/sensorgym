@@ -211,6 +211,14 @@ class Store:
                                    " VALUES (?,?,?,?,?,?,?)",
                                    (sid, version, path, kind, json.dumps(metrics), int(deployed), time.time())).lastrowid
 
+    def deploy(self, sid, mid):
+        """Run model mid for sensor sid instead of the one running; False if it is not one of its models."""
+        with self.lock, self.db:
+            if not self.db.execute("SELECT 1 FROM models WHERE id=? AND sensor=?", (mid, sid)).fetchone():
+                return False
+            self.db.execute("UPDATE models SET deployed=(id=?) WHERE sensor=?", (mid, sid))
+            return True
+
     def models(self, sid):
         rows = self._q("SELECT * FROM models WHERE sensor=? ORDER BY id DESC", (sid,))
         for r in rows:

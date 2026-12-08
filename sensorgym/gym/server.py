@@ -133,6 +133,11 @@ def make_handler(app):
                 if not 0 < end - start <= 7 * 86400:
                     raise ValueError("show between a moment and a week")
                 return H.timeline(st, s, start, end)
+            if sub == "/models" and item and method == "POST":
+                if not st.deploy(sid, item):
+                    return None
+                app.publish(s, force=True)
+                return {"ok": True}
             if sub == "/train" and method == "POST":
                 app.start_training(sid)
                 return {"ok": True}

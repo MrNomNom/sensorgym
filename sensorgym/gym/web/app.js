@@ -166,9 +166,13 @@ async function sensor(id) {
         checked ${pct(s.checked_accuracy)} on ${s.checked_answers} sealed answer(s)${s.model ? " · running " + esc((LEARNERS[s.model.kind] || [s.model.kind])[0] + " " + s.model.version) : ""}</span></div>
       ${job ? `<pre>${esc(job.log.join("\n"))}${job.error ? `\n<span class="err">${esc(job.error)}</span>` : ""}</pre>` : ""}
       ${s.model ? metrics(s.model.metrics) : ""}
-      ${s.models.length ? `<details><summary>Models</summary><table><tr><th>Version</th><th>Kind</th><th>Held-out</th><th>Sealed</th><th></th></tr>
-        ${s.models.map((m) => `<tr><td>${esc(m.version)}</td><td>${esc((LEARNERS[m.kind] || [m.kind])[0])}</td><td>${pct(m.metrics.candidate.accuracy)}</td>
-          <td>${m.metrics.sealed ? pct(m.metrics.sealed.accuracy) : "—"}</td><td>${m.deployed ? "running" : m.metrics.beats_current ? "" : "did worse"}</td></tr>`).join("")}</table></details>` : ""}
+      ${s.models.length ? `<details><summary>Models</summary><p class="muted">Every training keeps each model it made.
+        Run another one if it suits you better: within one training, all are scored on the same held-out time.
+        ★ marks the one it picked.</p>
+        <table><tr><th>Version</th><th>Model</th><th>Held-out</th><th>Sealed</th><th></th></tr>
+        ${s.models.map((m) => `<tr><td>${esc(m.version)}</td><td>${esc((LEARNERS[m.kind] || [m.kind])[0])}${m.metrics.best ? " ★" : ""}</td>
+          <td>${pct(m.metrics.candidate.accuracy)}</td><td>${m.metrics.sealed ? pct(m.metrics.sealed.accuracy) : "—"}</td>
+          <td>${m.deployed ? "running" : `<button data-run-model="${m.id}">Run this</button>`}</td></tr>`).join("")}</table></details>` : ""}
     </div>
 
     <div class="card"><h2>Labels</h2>${s.labels.length ? labelTable(s.labels.slice(0, 8)) + (s.labels.length > 8 ?
@@ -194,6 +198,8 @@ async function sensor(id) {
   $("#train").onclick = () => act(() => api(`sensors/${id}/train`, "POST"));
   document.querySelectorAll("[data-del-label]").forEach((b) => (b.onclick = () => confirm("Delete this label?") &&
     act(() => api(`sensors/${id}/labels/${b.dataset.delLabel}`, "DELETE"))));
+  document.querySelectorAll("[data-run-model]").forEach((b) => (b.onclick = () =>
+    act(() => api(`sensors/${id}/models/${b.dataset.runModel}`, "POST"))));
   document.querySelectorAll("[data-q]").forEach((b) => (b.onclick = () => question(s, +b.dataset.q)));
 }
 
