@@ -124,7 +124,7 @@ coming, or SensorGym is stopped.
 | `probabilities` | every state's probability |
 | `accuracy` | the running model's accuracy on held-out time it never learned from |
 | `checked_accuracy`, `checked_answers` | how often it was right on the daily sealed question, and on how many |
-| `model` | trees or CNN, and its version |
+| `model` | which model (linear, trees, cnn or gru) and its version |
 | `teaching` | the state being taught right now, if any |
 | `retrain` | why it needs training again, if it does |
 | `open_questions` | questions waiting for an answer today |
