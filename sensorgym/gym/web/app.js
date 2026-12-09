@@ -222,7 +222,7 @@ async function sensor(id) {
 async function question(s, qid) {
   stop();   // keep the open question on screen while it is answered
   const { question: q, hints, side } = await api(`sensors/${s.id}/questions/${qid}`);
-  const start = q.at - side, end = q.at + side, { x, hintRows } = strip(start, end, Math.min(end, Date.now() / 1000));
+  const start = q.at - side, end = q.at + side, { x, hintRows, hover } = strip(start, end, Math.min(end, Date.now() / 1000));
   // the moment asked about, and what came after it greyed out
   const over = `<div style="left:${x(q.at)}%;right:0;background:var(--card);opacity:.55"></div><div style="left:${x(q.at)}%;width:2px;background:var(--fg)"></div>`;
   const rows = Object.entries(hints).map(([e, seq]) => `<tr><td>${esc(e)}</td><td>${seq.map(([t, v]) =>
@@ -232,6 +232,7 @@ async function question(s, qid) {
         <span style="left:50%"><b>${clock(q.at)}</b></span><span style="left:auto;right:0;transform:none">${clock(end)}</span></div></div></div>
     <details><summary class="muted">The changes as text</summary><table style="margin:8px 0"><tr><th>Hint</th><th>Around ${clock(q.at)} (later in grey)</th></tr>${rows}</table></details>
     <div class="row">${s.classes.map((c) => `<button data-a="${esc(c)}">${esc(c)}</button>`).join("")}<button data-a="${CANT}">Can't tell</button></div>`;
+  hover($("#q-" + qid));
   $("#q-" + qid).querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => act(() => api(`sensors/${s.id}/questions/${qid}`, "POST", { answer: b.dataset.a }))));
 }
 
@@ -248,9 +249,10 @@ let tl = { span: 6 * 3600, end: null, sel: null };
 function strip(start, end, until) {
   const x = (t) => (Math.min(Math.max(t, start), end) - start) / (end - start) * 100;
   const segs = (seq) => seq.map(([t, v], i) => [t, i + 1 < seq.length ? seq[i + 1][0] : until, v]).filter(([a, b, v]) => v !== null && b > a);
-  const row = (name, inner, title = name) => `<div class="tl-row"><div class="tl-name" title="${esc(title)}">${esc(name)}</div><div class="tl-track">${inner}</div></div>`;
+  const row = (name, inner, title = name, attr = "") => `<div class="tl-row"><div class="tl-name" title="${esc(title)}">${esc(name)}</div><div class="tl-track" ${attr}>${inner}</div></div>`;
+  const numRows = {};   // the number rows' changes, to read their value under the mouse
   const band = (a, b, color, text, title, attr = "") => `<div style="left:${x(a)}%;width:${Math.max(0.15, x(b) - x(a))}%;background:${color}" title="${esc(title)}" ${attr}>${esc(text)}</div>`;
-  const hintRows = (hints, over = "") => Object.entries(hints).map(([e, seq]) => {
+  const hintRows = (hints, over = "") => Object.entries(hints).map(([e, seq], i) => {
     const vals = seq.map(([, v]) => v).filter((v) => v !== null && !QUIET.has(v));
     if (vals.length && vals.filter(isNum).length >= 0.9 * vals.length) {
       const nums = seq.filter(([, v]) => isNum(v)).map(([, v]) => +v);
@@ -261,19 +263,33 @@ function strip(start, end, until) {
         path += `${prev ? "L" : "M"}${(x(a) * 10).toFixed(1)} ${y(+v)}H${(x(b) * 10).toFixed(1)}`;
         prev = true;
       }
+      numRows[i] = seq;
       return row(e, `<svg viewBox="0 0 1000 20" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>${over}`,
-        `${e}: ${lo} – ${hi}`);
+        `${e}: ${lo} – ${hi}`, `data-num="${i}"`);
     }
     return row(e, segs(seq).map(([a, b, v]) => band(a, b, stateColor(v), QUIET.has(v) ? "" : v, `${v} from ${when(a)}`)).join("") + over);
   }).join("");
-  return { x, row, band, hintRows };
+  // show the value under the mouse on the number rows drawn into root
+  const hover = (root) => (tip.hidden = true) && root.querySelectorAll("[data-num]").forEach((el) => {
+    const seq = numRows[el.dataset.num];
+    el.onmousemove = (ev) => {
+      const r = el.getBoundingClientRect(), t = start + (ev.clientX - r.left) / r.width * (end - start);
+      const at = seq.findLast(([t0]) => t0 <= t);
+      tip.hidden = !at || t > until;
+      tip.textContent = at ? `${clock(t)} · ${at[1] ?? "no data"}` : "";
+      Object.assign(tip.style, { left: ev.clientX + 12 + "px", top: ev.clientY - 28 + "px" });
+    };
+    el.onmouseleave = () => (tip.hidden = true);
+  });
+  return { x, row, band, hintRows, hover };
 }
+const tip = document.body.appendChild(Object.assign(document.createElement("div"), { className: "tip", hidden: true }));
 
 async function timeline(id) {
   const now = Date.now() / 1000;
   const end = tl.end || now, start = end - tl.span;
   const [s, d] = await Promise.all([api("sensors/" + id), api(`sensors/${id}/timeline?start=${start}&end=${end}`)]);
-  const { x, row, band, hintRows } = strip(start, end, d.until || start);
+  const { x, row, band, hintRows, hover } = strip(start, end, d.until || start);
 
   const labels = d.labels.map((l) => band(l.start, l.end || now, PALETTE[s.classes.indexOf(l.cls) % PALETTE.length], l.cls,
     `${l.cls} (${l.how}) ${when(l.start)} – ${l.end ? clock(l.end) : "now"}. Click to delete it.`, `data-label="${l.id}"`)).join("");
@@ -299,6 +315,7 @@ async function timeline(id) {
       ${h && h.error ? `<span class="err">${esc(h.error)}</span>` : ""}
       <button id="tl-load">Load more history from Home Assistant</button>`}</p></div>`;
 
+  hover($("#tl"));
   const go = (e) => { tl.end = e && e < now ? e : null; tl.sel = null; route(); };
   $("#tl-prev").onclick = () => go(end - tl.span / 2);
   $("#tl-next").onclick = () => go(end + tl.span / 2);

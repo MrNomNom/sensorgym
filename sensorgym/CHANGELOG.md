@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6-alpha
+
+- Timeline and questions: hovering a number hint shows its value at that moment.
+
 ## 0.0.5-alpha
 
 - Questions show the hints around the moment as a timeline strip, with what came after it greyed out. The
