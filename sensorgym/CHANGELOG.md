@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.7-alpha
+
+- *Help*: a page explaining each model (Linear, Trees, CNN, Sequence, Auto) with a drawing of what it looks at.
+  Linked at the top right and from the Model choice in a sensor's settings.
+
 ## 0.0.6-alpha
 
 - Timeline and questions: hovering a number hint shows its value at that moment.
