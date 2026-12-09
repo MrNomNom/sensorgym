@@ -219,6 +219,14 @@ class Store:
             self.db.execute("UPDATE models SET deployed=(id=?) WHERE sensor=?", (mid, sid))
             return True
 
+    def delete_model(self, sid, mid):
+        """Forget model mid and give back its file's path; None if it is running or not one of the sensor's."""
+        with self.lock, self.db:
+            row = self.db.execute("SELECT path FROM models WHERE id=? AND sensor=? AND deployed=0", (mid, sid)).fetchone()
+            if row:
+                self.db.execute("DELETE FROM models WHERE id=?", (mid,))
+            return row and row[0]
+
     def models(self, sid):
         rows = self._q("SELECT * FROM models WHERE sensor=? ORDER BY id DESC", (sid,))
         for r in rows:

@@ -92,7 +92,7 @@ class App:
         else:
             self.ha = HA(s["ha_url"], s["ha_token"])
         self.live = {}          # sensor id -> {cls, conf, probs, ts, published}
-        self.jobs = {}          # sensor id -> {running, log, error, metrics}
+        self.jobs = {}          # sensor id -> {running, log, error, metrics, done, total, now, scores}
         self.loads = {}         # sensor id -> {running, done, days, samples, error}: history being loaded
         self.models = {}        # sensor id -> (path, Model)
         self.due = {}
@@ -276,7 +276,8 @@ class App:
 
         def work():
             try:
-                job["metrics"] = T.train(self.store, self.store.sensor(sid), self.models_dir, job["log"].append)
+                job["metrics"] = T.train(self.store, self.store.sensor(sid), self.models_dir, job["log"].append,
+                                         lambda done, total, kind, scores: job.update(done=done, total=total, now=kind, scores=scores))
                 s = self.store.sensor(sid)
                 self.model(sid)
                 self.announce(s)    # the options or accuracy may have changed

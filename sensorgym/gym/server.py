@@ -138,6 +138,15 @@ def make_handler(app):
                     return None
                 app.publish(s, force=True)
                 return {"ok": True}
+            if sub == "/models" and item and method == "DELETE":
+                path = st.delete_model(sid, item)
+                if not path:
+                    raise ValueError("the running model cannot be deleted: run another one first")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                return {"ok": True}
             if sub == "/train" and method == "POST":
                 app.start_training(sid)
                 return {"ok": True}

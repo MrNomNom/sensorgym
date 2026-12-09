@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.4-alpha
+
+- Training shows a progress bar while it runs, and each model's score in a table.
+- *Models*: delete any model but the running one.
+- Timeline: zoom in and out with + and −, down to 15 minutes.
+- A sensor's page has a link back to all sensors.
+
 ## 0.0.3-alpha
 
 - Every training keeps each model it made. *Run this* under *Models* switches a sensor to any of them.

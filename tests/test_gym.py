@@ -143,6 +143,10 @@ def test_train_deploys_then_compares(store, tmp_path):
     assert model.classes[model.proba(samples, [len(samples) - 1])[0].argmax()] == "occupied"
     m2 = T.train(store, s, str(tmp_path), log=lambda x: None)
     assert m2["current"]["version"] == dep["version"]
+    assert store.delete_model(s["id"], store.deployed(s["id"])["id"]) is None   # the running one stays
+    other = next(x for x in store.models(s["id"]) if not x["deployed"])
+    assert store.delete_model(s["id"], other["id"]) == other["path"]
+    assert other["id"] not in [x["id"] for x in store.models(s["id"])]
 
 
 @pytest.mark.parametrize("learner", ["linear", "trees", "cnn", "gru"])

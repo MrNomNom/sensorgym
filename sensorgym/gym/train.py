@@ -211,7 +211,8 @@ def usable(sensor, steps, n_train, log):
     return [k for k in LEARNERS if k not in why]
 
 
-def train(store, sensor, models_dir, log=print):
+def train(store, sensor, models_dir, log=print, progress=lambda done, total, kind, scores: None):
+    """progress(done, total, kind being trained or None, the scores so far) drives a progress bar."""
     classes, steps = sensor["classes"], F.steps_of(sensor)
     runs, items = dataset(store, sensor)
     pool = [x for x in items if not x["sealed"]]
@@ -241,13 +242,15 @@ def train(store, sensor, models_dir, log=print):
     m = {"classes": classes, "counts": dict(counts), "train_windows": len(tr), "test_windows": len(te),
          "learner": sensor.get("learner", "auto"), "scores": {}}
     best, trained = None, []
-    for kind in usable(sensor, steps, len(tr), log):
+    kinds = usable(sensor, steps, len(tr), log)
+    for i, kind in enumerate(kinds):
+        progress(i, len(kinds), kind, m["scores"])
         model = Model(kind, classes, enc, steps, fit(kind, Xtr, ytr, wtr, len(classes)))
         trained.append(model)
         m["scores"][kind] = score(model.proba_x(Xte), yte, classes)
-        log(f"{LEARNERS[kind]}: {m['scores'][kind]['accuracy']:.1%} on held-out time")
         if best is None or m["scores"][kind]["accuracy"] >= m["scores"][best.kind]["accuracy"] + MARGIN:
             best = model
+    progress(len(kinds), len(kinds), None, m["scores"])
     m["current"] = None
     cur = store.deployed(sensor["id"])
     if cur:

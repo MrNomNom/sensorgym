@@ -118,8 +118,16 @@ function metrics(m) {
   const c = m.candidate;
   return `<table><tr><th>State</th><th>Found</th>${m.classes.map((k) => `<th>said ${esc(k)}</th>`).join("")}</tr>
     ${m.classes.map((k) => `<tr><td>${esc(k)}</td><td>${pct(c.recall[k])}</td>${m.classes.map((j) => `<td>${c.confusion[k][j]}</td>`).join("")}</tr>`).join("")}
-  </table><p class="muted">On ${c.n} windows of held-out time it never learned from. ${Object.entries(m.scores || { trees: m.trees, cnn: m.cnn })
-    .filter(([, v]) => v).map(([k, v]) => `${(LEARNERS[k] || [k])[0]} ${pct(v.accuracy)}`).join(", ")}${m.current ? ", the model running before " + pct(m.current.accuracy) : ""}.</p>`;
+  </table><p class="muted">On ${c.n} windows of held-out time it never learned from${m.current ? "; the model running before got " + pct(m.current.accuracy) : ""}.</p>`;
+}
+
+// each model a training made and its score; `now` is the one still training, `mark` the one to star
+function results(scores, now, mark) {
+  const name = (k) => esc((LEARNERS[k] || [k])[0]);
+  const rows = Object.entries(scores || {}).filter(([, v]) => v).map(([k, v]) =>
+    `<tr><td>${name(k)}</td><td>${pct(v.accuracy)}</td><td>${k === mark[0] ? mark[1] : ""}</td></tr>`);
+  if (now) rows.push(`<tr><td>${name(now)}</td><td class="muted">training…</td><td></td></tr>`);
+  return rows.length ? `<table><tr><th>Model</th><th>Accuracy on held-out time</th><th></th></tr>${rows.join("")}</table>` : "";
 }
 
 const labelTable = (labels) => `<table><tr><th>From</th><th>For</th><th>State</th><th>How</th><th></th></tr>
@@ -130,6 +138,7 @@ async function sensor(id) {
   const s = await api("sensors/" + id);
   const live = s.live, job = s.job, teach = s.teaching;
   $("#main").innerHTML = `
+    <div style="margin-bottom:12px"><a href="#/">← All sensors</a></div>
     <div class="card">
       <div class="row"><div><div class="muted">sensor.${esc(s.slug)}</div><h2 style="margin:0">${esc(s.name)}</h2></div>
         <span style="margin-left:auto"></span><button onclick="location.hash='#/s/${id}/edit'">Edit</button>
@@ -164,15 +173,20 @@ async function sensor(id) {
       <div class="row"><button class="primary" id="train" ${job && job.running ? "disabled" : ""}>${job && job.running ? "Training…" : "Train now"}</button>
         <span class="muted">Accuracy ${pct(s.model && s.model.metrics.candidate.accuracy)} on held-out time ·
         checked ${pct(s.checked_accuracy)} on ${s.checked_answers} sealed answer(s)${s.model ? " · running " + esc((LEARNERS[s.model.kind] || [s.model.kind])[0] + " " + s.model.version) : ""}</span></div>
-      ${job ? `<pre>${esc(job.log.join("\n"))}${job.error ? `\n<span class="err">${esc(job.error)}</span>` : ""}</pre>` : ""}
-      ${s.model ? metrics(s.model.metrics) : ""}
+      ${job && job.running ? `<div class="row" style="margin-top:12px"><div class="bar" style="flex:1"><div style="width:${job.total ? 100 * job.done / job.total : 0}%"></div></div>
+        <span class="muted">${job.total ? `model ${Math.min(job.done + 1, job.total)} of ${job.total}` : "getting the windows ready"}</span></div>` : ""}
+      ${job ? job.log.map((l) => `<p class="muted" style="margin:8px 0 0">${esc(l)}</p>`).join("") + (job.error ? `<p class="err">${esc(job.error)}</p>` : "") : ""}
+      ${job && (job.running || job.metrics) ? results(job.scores, job.running && job.now, [job.metrics && job.metrics.kind, "★ picked"])
+        : s.model ? results(s.model.metrics.scores || { trees: s.model.metrics.trees, cnn: s.model.metrics.cnn }, null, [s.model.kind, "running"]) : ""}
+      ${s.model && !(job && job.running) ? metrics(s.model.metrics) : ""}
       ${s.models.length ? `<details><summary>Models</summary><p class="muted">Every training keeps each model it made.
         Run another one if it suits you better: within one training, all are scored on the same held-out time.
         ★ marks the one it picked.</p>
         <table><tr><th>Version</th><th>Model</th><th>Held-out</th><th>Sealed</th><th></th></tr>
         ${s.models.map((m) => `<tr><td>${esc(m.version)}</td><td>${esc((LEARNERS[m.kind] || [m.kind])[0])}${m.metrics.best ? " ★" : ""}</td>
           <td>${pct(m.metrics.candidate.accuracy)}</td><td>${m.metrics.sealed ? pct(m.metrics.sealed.accuracy) : "—"}</td>
-          <td>${m.deployed ? "running" : `<button data-run-model="${m.id}">Run this</button>`}</td></tr>`).join("")}</table></details>` : ""}
+          <td>${m.deployed ? "running" : `<button data-run-model="${m.id}">Run this</button>
+            <button class="danger" data-del-model="${m.id}" aria-label="Delete model">✕</button>`}</td></tr>`).join("")}</table></details>` : ""}
     </div>
 
     <div class="card"><h2>Labels</h2>${s.labels.length ? labelTable(s.labels.slice(0, 8)) + (s.labels.length > 8 ?
@@ -198,6 +212,8 @@ async function sensor(id) {
   $("#train").onclick = () => act(() => api(`sensors/${id}/train`, "POST"));
   document.querySelectorAll("[data-del-label]").forEach((b) => (b.onclick = () => confirm("Delete this label?") &&
     act(() => api(`sensors/${id}/labels/${b.dataset.delLabel}`, "DELETE"))));
+  document.querySelectorAll("[data-del-model]").forEach((b) => (b.onclick = () => confirm("Delete this model?") &&
+    act(() => api(`sensors/${id}/models/${b.dataset.delModel}`, "DELETE"))));
   document.querySelectorAll("[data-run-model]").forEach((b) => (b.onclick = () =>
     act(() => api(`sensors/${id}/models/${b.dataset.runModel}`, "POST"))));
   document.querySelectorAll("[data-q]").forEach((b) => (b.onclick = () => question(s, +b.dataset.q)));
@@ -219,7 +235,7 @@ const QUIET = new Set(["off", "unavailable", "unknown", "not_home", "idle", "clo
 const hue = (v) => [...String(v)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 const stateColor = (v) => (QUIET.has(v) ? "var(--line)" : `hsl(${hue(v)} 55% 48%)`);
 const isNum = (v) => v !== null && v !== "" && isFinite(+v);
-const SPANS = [[3600, "1 h"], [6 * 3600, "6 h"], [86400, "24 h"]];
+const SPANS = [[900, "15 min"], [3600, "1 h"], [3 * 3600, "3 h"], [6 * 3600, "6 h"], [86400, "24 h"]];
 let tl = { span: 6 * 3600, end: null, sel: null };
 
 async function timeline(id) {
@@ -257,6 +273,8 @@ async function timeline(id) {
     <div class="row"><a href="#/s/${id}">← ${esc(s.name)}</a>
       <span style="margin-left:auto"></span><button id="tl-prev" aria-label="Earlier">‹</button>
       <span>${when(start)} – ${tl.span >= 86400 ? when(end) : clock(end)}</span><button id="tl-next" aria-label="Later" ${tl.end ? "" : "disabled"}>›</button>
+      <button id="tl-in" aria-label="Zoom in" ${tl.span <= SPANS[0][0] ? "disabled" : ""}>+</button>
+      <button id="tl-out" aria-label="Zoom out" ${tl.span >= SPANS.at(-1)[0] ? "disabled" : ""}>−</button>
       <select id="tl-span">${SPANS.map(([v, n]) => `<option value="${v}" ${v === tl.span ? "selected" : ""}>${n}</option>`).join("")}</select>
       <button id="tl-now" ${tl.end ? "" : "disabled"}>Now</button></div>
     <p class="muted">Drag across the hints over a stretch of time you remember, then say what it was.
@@ -273,6 +291,11 @@ async function timeline(id) {
   $("#tl-prev").onclick = () => go(end - tl.span / 2);
   $("#tl-next").onclick = () => go(end + tl.span / 2);
   $("#tl-now").onclick = () => go(null);
+  // zoom about the middle of the view; a view that follows now keeps following it
+  const zoom = (d) => { const mid = end - tl.span / 2, i = SPANS.findIndex(([v]) => v === tl.span) + d;
+    if (SPANS[i]) { tl.span = SPANS[i][0]; go(tl.end && mid + tl.span / 2); } };
+  $("#tl-in").onclick = () => zoom(-1);
+  $("#tl-out").onclick = () => zoom(1);
   $("#tl-span").onchange = (ev) => { tl.span = +ev.target.value; go(tl.end); };
   if ($("#tl-load")) $("#tl-load").onclick = () => act(() => api(`sensors/${id}/history`, "POST", {}));
 
