@@ -48,6 +48,88 @@ async function list() {
       </div>`).join("")}</div>`;
 }
 
+// ---------------------------------------------------------------- help
+// Each drawing is a sketch of what the model looks at, not of real data.
+const FIG = (body) => `<svg class="fig" viewBox="0 0 400 130" role="img">${body}</svg>`;
+const hint = (y, d, cls = "ln") => `<path class="${cls}" d="M10 ${y} ${d}"/>`;
+const HELP = [
+  ["window", "What every model is given", FIG(`
+    <rect class="win" x="170" y="8" width="150" height="104" rx="4"/>
+    <text x="245" y="124" class="lbl" text-anchor="middle">look back</text>
+    <text x="14" y="20" class="lbl">power</text>${hint(40, "L60 40 L70 18 L140 18 L150 40 L210 40 L220 14 L300 14 L310 40 L320 40")}
+    <text x="14" y="70" class="lbl">motion</text>${hint(98, "L40 98 L40 78 L55 78 L55 98 L230 98 L230 78 L260 78 L260 98 L320 98")}
+    <line class="now" x1="320" y1="4" x2="320" y2="112"/><text x="326" y="58" class="lbl">now</text>
+    <text x="326" y="74" class="lbl b">“Home”</text>`),
+    `<p>Every few seconds (<b>Sample every</b>) SensorGym reads the hints you picked. A model sees the last
+     <b>Look back</b> seconds of them, the shaded box, and says what the smart sensor's state is at its right edge.
+     Your labels are the right answers it learns from. The models differ in how they read the box.</p>`],
+  ["linear", "Linear", FIG(`
+    ${["power: mean 820 W", "motion: last on", "TV: on 40 % of it"].map((t, i) => `
+      <rect class="box" x="10" y="${12 + i * 38}" width="130" height="28" rx="4"/><text x="18" y="${31 + i * 38}" class="lbl">${t}</text>
+      <line class="ar" x1="140" y1="${26 + i * 38}" x2="200" y2="65"/><text x="${[150, 160, 150][i]}" y="${[36, 60, 100][i]}" class="lbl b">${["+1.2", "+0.8", "−0.3"][i]}</text>`).join("")}
+    <circle class="box" cx="215" cy="65" r="16"/><text x="215" y="71" class="lbl b" text-anchor="middle" style="font-size:16px">Σ</text>
+    <line class="ar" x1="231" y1="65" x2="260" y2="65"/>
+    <rect class="box" x="262" y="40" width="88" height="14" rx="3"/><rect class="fill" x="262" y="40" width="70" height="14" rx="3"/>
+    <text x="264" y="36" class="lbl">Home 80 %</text>
+    <rect class="box" x="262" y="80" width="88" height="14" rx="3"/><rect class="fill" x="262" y="80" width="18" height="14" rx="3"/>
+    <text x="264" y="108" class="lbl">Away 20 %</text>`),
+    `<p>It boils each hint's box down to five numbers (the last value, average, lowest, highest and how much it moved),
+     weighs each one and adds them up. A hint that points to “Home” pushes the total one way, and one that points
+     to “Away” pushes it the other.</p>
+     <p><b>Good for:</b> few labels, and hints that each say something on their own. It changes least on a day
+     unlike the ones it learned from. <b>Misses:</b> combinations, such as “power is high only matters when the TV is off”.</p>`],
+  ["trees", "Trees", FIG(`
+    <rect class="box" x="120" y="6" width="120" height="26" rx="4"/><text x="180" y="23" class="lbl" text-anchor="middle">power over 50 W?</text>
+    <line class="ar" x1="150" y1="32" x2="80" y2="54"/><text x="98" y="44" class="lbl">yes</text>
+    <line class="ar" x1="210" y1="32" x2="280" y2="54"/><text x="252" y="44" class="lbl">no</text>
+    <rect class="box" x="20" y="54" width="120" height="26" rx="4"/><text x="80" y="71" class="lbl" text-anchor="middle">TV on?</text>
+    <rect class="leaf" x="230" y="54" width="100" height="26" rx="4"/><text x="280" y="71" class="lbl b" text-anchor="middle">Away</text>
+    <line class="ar" x1="55" y1="80" x2="40" y2="100"/><line class="ar" x1="105" y1="80" x2="120" y2="100"/>
+    <rect class="leaf" x="5" y="100" width="70" height="24" rx="4"/><text x="40" y="116" class="lbl b" text-anchor="middle">Home</text>
+    <rect class="leaf" x="90" y="100" width="70" height="24" rx="4"/><text x="125" y="116" class="lbl b" text-anchor="middle">Cooking</text>
+    <text x="190" y="112" class="lbl">… and 99 more trees, each one</text><text x="190" y="125" class="lbl">fixing the mistakes of those before it</text>`),
+    `<p>The same five numbers per hint, but asked as yes/no questions, one after another, like a flow chart.
+     A hundred small trees vote, each one built to fix what the trees before it got wrong.</p>
+     <p><b>Good for:</b> thresholds and combinations (“power over 50 W and the TV off”). A good all-rounder, and the one to try first.
+     <b>Misses:</b> the order things happened in the box: it only sees the summary numbers.</p>`],
+  ["cnn", "CNN", FIG(`
+    <text x="14" y="18" class="lbl">motion</text>
+    ${hint(70, "L70 70 L70 40 L78 40 L78 70 L86 70 L86 34 L94 34 L94 70 L102 70 L102 44 L110 44 L110 70 L350 70")}
+    <rect class="flt" x="62" y="26" width="90" height="52" rx="4"/><text x="107" y="92" class="lbl b" text-anchor="middle">match</text>
+    <rect class="flt off" x="220" y="26" width="90" height="52" rx="4"/><text x="265" y="92" class="lbl" text-anchor="middle">no match</text>
+    <line class="ar" x1="160" y1="52" x2="212" y2="52"/><text x="186" y="46" class="lbl" text-anchor="middle">slides</text>
+    <text x="10" y="118" class="lbl">16 shapes, like “a burst of movement, then quiet”, slide along each hint</text>`),
+    `<p>A small neural network that looks at the whole box, not a summary. It learns short shapes in time and
+     slides each one along the box, so a shape counts wherever it happens: at the start of the look back or just now.</p>
+     <p><b>Good for:</b> shapes the summary numbers hide: a burst of motion then quiet, a spike in power that drops back.
+     <b>Needs:</b> 200 windows or more, and a look back of at least 16 samples. It trains slower than the two above.</p>`],
+  ["gru", "Sequence (GRU)", FIG(`
+    ${["fill", "wash", "rinse", "spin"].map((t, i) => `
+      <rect class="box" x="${12 + i * 88}" y="54" width="62" height="34" rx="6"/>
+      <text x="${43 + i * 88}" y="75" class="lbl" text-anchor="middle">${t}</text>
+      <line class="ar" x1="${43 + i * 88}" y1="118" x2="${43 + i * 88}" y2="90"/>
+      ${i < 3 ? `<line class="ar mem" x1="${74 + i * 88}" y1="71" x2="${98 + i * 88}" y2="71"/>` : ""}`).join("")}
+    <text x="12" y="30" class="lbl">it reads the box in order and keeps a memory of what came before:</text>
+    <text x="12" y="44" class="lbl b">“it filled, washed and rinsed, so now it is spinning”</text>
+    <text x="12" y="128" class="lbl">each step's hints go in →</text>`),
+    `<p>A neural network that reads the box one sample at a time, from oldest to newest, carrying a memory forward.
+     What it says at the end depends on what it saw, and in what order.</p>
+     <p><b>Good for:</b> things that happen in phases: a wash cycle, a cooking routine, someone coming home
+     (door, then hall, then living room). <b>Needs:</b> 200 windows or more. It is the slowest to train, so with a look back
+     over 300 samples Auto skips it: pick it in the sensor's settings to use it.</p>`],
+  ["auto", "Auto", "",
+    `<p>Trains every model that can train, simplest first, and scores each on the same held-out time: half hours it did not learn from.
+     A more complex model is kept only when it is at least 2 points more accurate than a simpler one. You can see every score
+     in the sensor's <b>Training</b> card, and run any of them from its list of models.</p>
+     <p>A new model goes live only when it does at least as well as the one already running.</p>`],
+];
+function help() {
+  $("#main").innerHTML = `
+    <div style="margin-bottom:12px"><a href="javascript:history.back()">← Back</a></div>
+    <h1 style="font-size:22px;margin:0 0 16px">The models</h1>
+    ${HELP.map(([k, title, fig, text]) => `<div class="card" id="help-${k}"><h2>${title}</h2>${fig}${text}</div>`).join("")}`;
+}
+
 // ---------------------------------------------------------------- new / edit
 const LEARNERS = {
   auto: ["Auto", "Tries every model and keeps the simplest one that does best on held-out time."],
@@ -71,7 +153,8 @@ async function form(id) {
     </div>
     <label class="field"><span>Model</span><select id="f-learner">${Object.entries(LEARNERS).map(([k, [n]]) =>
       `<option value="${k}" ${s.learner === k ? "selected" : ""}>${n}</option>`).join("")}</select>
-      <span class="muted" id="f-learner-why" style="display:block;margin-top:3px">${LEARNERS[s.learner || "auto"][1]}</span></label>
+      <span class="muted" style="display:block;margin-top:3px"><span id="f-learner-why">${LEARNERS[s.learner || "auto"][1]}</span>
+        <a href="#/help">How the models work</a></span></label>
     <details style="margin-bottom:12px"><summary>Timing</summary><div class="row" style="margin-top:8px">
       <label class="field"><span>Test blocks (min)</span><input type="number" id="f-block" min="5" max="1440" value="${s.block / 60}"></label>
       <label class="field"><span>Label edges left out (s)</span><input type="number" id="f-edge" min="0" max="600" value="${s.edge}"></label>
@@ -371,7 +454,8 @@ async function route() {
   const h = location.hash || "#/";
   let m;
   try {
-    if (h === "#/new") await form(null);
+    if (h === "#/help") help();
+    else if (h === "#/new") await form(null);
     else if ((m = h.match(/^#\/s\/(\d+)\/edit$/))) await form(+m[1]);
     else if ((m = h.match(/^#\/s\/(\d+)\/timeline$/))) {
       if (tl.id !== +m[1]) tl = { span: 6 * 3600, end: null, sel: null, id: +m[1] };
