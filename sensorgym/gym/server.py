@@ -155,7 +155,7 @@ def make_handler(app):
                 if not q:
                     return None
                 if method == "GET":
-                    return {"question": Q.view(q, Q.day_of(time.time())), "hints": Q.context(st, sid, q)}
+                    return {"question": Q.view(q, Q.day_of(time.time())), "hints": Q.context(st, sid, q), "side": Q.SIDE_S}
                 if method == "POST":
                     Q.answer(st, s, item, self._body().get("answer"))
                     app.publish(s, force=True)

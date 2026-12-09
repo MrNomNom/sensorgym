@@ -221,10 +221,16 @@ async function sensor(id) {
 
 async function question(s, qid) {
   stop();   // keep the open question on screen while it is answered
-  const { question: q, hints } = await api(`sensors/${s.id}/questions/${qid}`);
+  const { question: q, hints, side } = await api(`sensors/${s.id}/questions/${qid}`);
+  const start = q.at - side, end = q.at + side, { x, hintRows } = strip(start, end, Math.min(end, Date.now() / 1000));
+  // the moment asked about, and what came after it greyed out
+  const over = `<div style="left:${x(q.at)}%;right:0;background:var(--card);opacity:.55"></div><div style="left:${x(q.at)}%;width:2px;background:var(--fg)"></div>`;
   const rows = Object.entries(hints).map(([e, seq]) => `<tr><td>${esc(e)}</td><td>${seq.map(([t, v]) =>
     `<span class="${t > q.at ? "muted" : ""}">${clock(t)} ${esc(v)}</span>`).join(" → ")}</td></tr>`).join("");
-  $("#q-" + qid).innerHTML = `<table style="margin:8px 0"><tr><th>Hint</th><th>Around ${clock(q.at)} (later in grey)</th></tr>${rows}</table>
+  $("#q-" + qid).innerHTML = `<div class="tl" style="margin:8px 0;cursor:default">${hintRows(hints, over)}
+      <div class="tl-row tl-axis"><div class="tl-name"></div><div class="tl-track"><span style="left:0;transform:none">${clock(start)}</span>
+        <span style="left:50%"><b>${clock(q.at)}</b></span><span style="left:auto;right:0;transform:none">${clock(end)}</span></div></div></div>
+    <details><summary class="muted">The changes as text</summary><table style="margin:8px 0"><tr><th>Hint</th><th>Around ${clock(q.at)} (later in grey)</th></tr>${rows}</table></details>
     <div class="row">${s.classes.map((c) => `<button data-a="${esc(c)}">${esc(c)}</button>`).join("")}<button data-a="${CANT}">Can't tell</button></div>`;
   $("#q-" + qid).querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => act(() => api(`sensors/${s.id}/questions/${qid}`, "POST", { answer: b.dataset.a }))));
 }
@@ -238,19 +244,13 @@ const isNum = (v) => v !== null && v !== "" && isFinite(+v);
 const SPANS = [[900, "15 min"], [3600, "1 h"], [3 * 3600, "3 h"], [6 * 3600, "6 h"], [86400, "24 h"]];
 let tl = { span: 6 * 3600, end: null, sel: null };
 
-async function timeline(id) {
-  const now = Date.now() / 1000;
-  const end = tl.end || now, start = end - tl.span;
-  const [s, d] = await Promise.all([api("sensors/" + id), api(`sensors/${id}/timeline?start=${start}&end=${end}`)]);
-  const x = (t) => (Math.min(Math.max(t, start), end) - start) / tl.span * 100;
-  const until = d.until || start;
+// hint rows drawn between start and end, as on the timeline; `over` is drawn on top of every row
+function strip(start, end, until) {
+  const x = (t) => (Math.min(Math.max(t, start), end) - start) / (end - start) * 100;
   const segs = (seq) => seq.map(([t, v], i) => [t, i + 1 < seq.length ? seq[i + 1][0] : until, v]).filter(([a, b, v]) => v !== null && b > a);
   const row = (name, inner, title = name) => `<div class="tl-row"><div class="tl-name" title="${esc(title)}">${esc(name)}</div><div class="tl-track">${inner}</div></div>`;
   const band = (a, b, color, text, title, attr = "") => `<div style="left:${x(a)}%;width:${Math.max(0.15, x(b) - x(a))}%;background:${color}" title="${esc(title)}" ${attr}>${esc(text)}</div>`;
-
-  const labels = d.labels.map((l) => band(l.start, l.end || now, PALETTE[s.classes.indexOf(l.cls) % PALETTE.length], l.cls,
-    `${l.cls} (${l.how}) ${when(l.start)} – ${l.end ? clock(l.end) : "now"}. Click to delete it.`, `data-label="${l.id}"`)).join("");
-  const hints = Object.entries(d.hints).map(([e, seq]) => {
+  const hintRows = (hints, over = "") => Object.entries(hints).map(([e, seq]) => {
     const vals = seq.map(([, v]) => v).filter((v) => v !== null && !QUIET.has(v));
     if (vals.length && vals.filter(isNum).length >= 0.9 * vals.length) {
       const nums = seq.filter(([, v]) => isNum(v)).map(([, v]) => +v);
@@ -261,11 +261,23 @@ async function timeline(id) {
         path += `${prev ? "L" : "M"}${(x(a) * 10).toFixed(1)} ${y(+v)}H${(x(b) * 10).toFixed(1)}`;
         prev = true;
       }
-      return row(e, `<svg viewBox="0 0 1000 20" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`,
+      return row(e, `<svg viewBox="0 0 1000 20" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>${over}`,
         `${e}: ${lo} – ${hi}`);
     }
-    return row(e, segs(seq).map(([a, b, v]) => band(a, b, stateColor(v), QUIET.has(v) ? "" : v, `${v} from ${when(a)}`)).join(""));
+    return row(e, segs(seq).map(([a, b, v]) => band(a, b, stateColor(v), QUIET.has(v) ? "" : v, `${v} from ${when(a)}`)).join("") + over);
   }).join("");
+  return { x, row, band, hintRows };
+}
+
+async function timeline(id) {
+  const now = Date.now() / 1000;
+  const end = tl.end || now, start = end - tl.span;
+  const [s, d] = await Promise.all([api("sensors/" + id), api(`sensors/${id}/timeline?start=${start}&end=${end}`)]);
+  const { x, row, band, hintRows } = strip(start, end, d.until || start);
+
+  const labels = d.labels.map((l) => band(l.start, l.end || now, PALETTE[s.classes.indexOf(l.cls) % PALETTE.length], l.cls,
+    `${l.cls} (${l.how}) ${when(l.start)} – ${l.end ? clock(l.end) : "now"}. Click to delete it.`, `data-label="${l.id}"`)).join("");
+  const hints = hintRows(d.hints);
   const ticks = [1, 2, 3, 4, 5].map((k) => `<span style="left:${k * 100 / 6}%">${clock(start + k * tl.span / 6)}</span>`).join("");
   const h = s.history;
 

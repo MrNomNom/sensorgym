@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5-alpha
+
+- Questions show the hints around the moment as a timeline strip, with what came after it greyed out. The
+  changes as text are still there, folded under it.
+
 ## 0.0.4-alpha
 
 - Training shows a progress bar while it runs, and each model's score in a table.
