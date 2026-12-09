@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "demo", "runtimeExecutable": "docker", "runtimeArgs": ["compose", "--profile", "dev", "up", "--build", "demo"], "port": 8199 },
+    { "name": "local", "runtimeExecutable": "docker", "runtimeArgs": ["compose", "--profile", "dev", "up", "--build", "local"], "port": 8199 }
+  ]
+}

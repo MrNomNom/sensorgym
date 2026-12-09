@@ -17,5 +17,32 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - sensorgym-data:/data
+
+  # On a laptop, the image built from this checkout, to try a change before releasing it:
+  #   docker compose --profile dev up --build demo      the made-up room, no Home Assistant needed
+  #   docker compose --profile dev up --build local     your Home Assistant (HA_URL and HA_TOKEN in .env)
+  # Both are on http://localhost:8199. `local` has no MQTT, so it never clashes with the sensors your
+  # installed SensorGym publishes; it keeps its own data in ./data.
+  demo:
+    profiles: [dev]
+    build: sensorgym
+    ports:
+      - "8199:8099"
+    environment:
+      DEMO: "1"
+      DATA_DIR: /tmp/demo
+      TZ: ${TZ:-UTC}
+  local:
+    profiles: [dev]
+    build: sensorgym
+    ports:
+      - "8199:8099"
+    environment:
+      HA_URL: ${HA_URL:-http://homeassistant.local:8123}
+      HA_TOKEN: ${HA_TOKEN}
+      DATA_DIR: /data
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./data:/data
 volumes:
   sensorgym-data:

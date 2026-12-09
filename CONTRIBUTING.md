@@ -4,22 +4,23 @@ Thanks for helping. Bug reports with the app's log, and ideas with a concrete us
 
 ## Run it from source
 
-The quickest loop is demo mode: a made-up living room with ten days of history, no Home Assistant needed.
+The quickest loop is demo mode: a made-up living room with ten days of history, no Home Assistant needed. It builds
+the image from this checkout, the way a release is built, so a broken image shows up here first:
 
 ```sh
-docker build -t sensorgym:dev sensorgym
+docker compose --profile dev up --build demo
 ```
+
+Open http://localhost:8199. A rebuild after a change takes seconds: only the code layer is rebuilt.
+
+To try it on your own Home Assistant, put `HA_URL` and `HA_TOKEN` (a long-lived access token) in `.env`, then:
 
 ```sh
-docker run --rm -p 8099:8099 -e DEMO=1 -v "$PWD/sensorgym/gym:/app/gym" sensorgym:dev
+docker compose --profile dev up --build local
 ```
 
-Open http://localhost:8099. The page (`sensorgym/gym/web/`) has no build step: edit and reload. Python changes need a
-restart of the container.
-
-Against a real Home Assistant, set `HA_URL`, `HA_TOKEN` (a long-lived access token) and optionally `MQTT_HOST`,
-`MQTT_USER` and `MQTT_PASSWORD`. Then run `python3 -m gym` from `sensorgym/` with the packages in
-`sensorgym/requirements.txt`. LightGBM needs OpenMP: `brew install libomp` on macOS.
+It has no MQTT, so it never clashes with the sensors your installed SensorGym publishes, and it keeps its own data in
+`./data`.
 
 ## Layout
 
@@ -39,7 +40,7 @@ Against a real Home Assistant, set `HA_URL`, `HA_TOKEN` (a long-lived access tok
 
 ## Tests
 
-Run them in the image, which has OpenMP:
+Run them in the image, which has OpenMP (`docker build -t sensorgym:dev sensorgym` first):
 
 ```sh
 docker run --rm -v "$PWD/tests:/app/tests" -v "$PWD/sensorgym/gym:/app/gym" -e TZ=Europe/Vilnius sensorgym:dev sh -c "pip install -q pytest && python -m pytest -q tests"
